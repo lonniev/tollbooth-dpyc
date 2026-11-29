@@ -1,6 +1,9 @@
-"""``session_status``: is this operator ready to take tool calls, and if not, why not.
+"""Readiness tools: is this operator (and this patron) set up to take tool calls?
 
-The answer is a lifecycle state read on THIS call — identity, then vault and
+``get_operator_onboarding_status`` and ``get_patron_onboarding_status`` list
+which settings and credentials are configured and how to deliver the missing
+ones. ``session_status`` answers whether a paid call would go through now. Its
+answer is a lifecycle state read on THIS call — identity, then vault and
 registration, then the pricing layer — never a clock, so ``ready`` means a paid
 call would go through right now.
 """
@@ -20,11 +23,34 @@ logger = logging.getLogger(__name__)
 
 
 def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
-    """Register ``session_status`` with the operator's slug-prefixed ``tool``.
+    """Register the onboarding-status tools and ``session_status`` with ``tool``."""
 
-    ``mcp`` is unused here; every tool module's ``register`` takes the same
-    three arguments so ``register_standard_tools`` can call each the same way.
-    """
+    @tool
+    async def get_operator_onboarding_status() -> dict[str, Any]:
+        """Report this operator's configuration readiness.
+
+        Shows which operator settings are configured, which are missing,
+        and how to deliver each missing value. For patron-level credential
+        status, use get_patron_onboarding_status instead. Free.
+        """
+        return await rt.onboarding_status()
+
+    @tool
+    async def get_patron_onboarding_status(patron_npub: str) -> dict[str, Any]:
+        """Report a patron's credential readiness for this operator.
+
+        For set-once services (eXcalibur, TheBrain), shows which patron
+        secrets are configured and which are missing. For dynamic/OAuth2
+        services (Schwab), reports that no patron credentials are needed.
+        Free. Proof of npub ownership is required because credential
+        presence is sensitive information about the patron's setup.
+
+        Args:
+            patron_npub: The patron's Nostr public key (npub1...).
+        """
+        if err := await rt.require_caller_proof(patron_npub):
+            return err
+        return await rt.patron_onboarding_status(patron_npub)
 
     @tool
     async def session_status(patron_npub: str = "") -> dict[str, Any]:

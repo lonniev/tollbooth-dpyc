@@ -1,8 +1,8 @@
 """Canonical tool-identity listing (audit M2.1c).
 
-Extracted from the ``list_canonical_identities`` closure so the registry →
-response shaping is testable without a runtime. The shim in ``runtime.py``
-passes the tool registry, the runtime's ``mcp_name_for`` resolver, the
+``build_canonical_identities`` shapes the registry → response, testable
+without a runtime; ``register`` puts the ``list_canonical_identities`` tool on
+the wire around it. The tool passes the tool registry, the runtime's ``mcp_name_for`` resolver, the
 operator npub, and TWO independent views of what is actually live: the
 ``paid_tool`` function-name map (issue #174) and the FastMCP wire surface
 (issue #175). They catch different drift and are both needed — see below.
@@ -10,8 +10,14 @@ operator npub, and TWO independent views of what is actually live: the
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
+
+logger = logging.getLogger(__name__)
 
 
 def build_canonical_identities(
@@ -105,3 +111,56 @@ def build_canonical_identities(
         "tools": items,
         "unregistered": unregistered,
     }
+
+
+def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
+    """Register ``list_canonical_identities``."""
+
+    @tool
+    async def list_canonical_identities() -> dict[str, Any]:
+        """Return canonical (tool_id, mcp_name, …) for every tool the wheel exposes.
+
+        The authoritative source for any client (Studio, agents, FE)
+        that needs to know how this MCP identifies its tools.
+        Reconcile uses this output to UUID-join against the stored
+        pricing model — no name-based UUID derivation, no guessing.
+
+        Includes both ToolIdentity-seeded tools and any UUID recorded by
+        ``@paid_tool`` that is missing from the registry. The latter appear
+        with ``registered: false`` (and in the top-level ``unregistered``
+        array) so Reconcile can flag deploy drift instead of silently
+        reporting clean when a live tool was never seeded (#174).
+
+        If the operator renames a function or rebrands a slug, the
+        mcp_name in this output changes but tool_id stays. That's the
+        whole point of the canonical-UUID design.
+
+        Also diffs the live FastMCP wire surface against the registry.
+        Tools exposed on the wire but absent from the registry appear in
+        ``unregistered`` so Reconcile can flag deploy drift instead of
+        silently under-reporting (issue #175).
+
+        Free, no side effects.
+        """
+
+        live_mcp_names: list[str] | None = None
+        if rt._mcp is not None:
+            try:
+                live_tools = await rt._mcp.list_tools()
+                live_mcp_names = [
+                    getattr(t, "name", "") for t in (live_tools or [])
+                ]
+            except Exception:
+                # Best-effort drift signal — never fail the free inventory call.
+                logger.debug(
+                    "list_canonical_identities: live tool surface unavailable",
+                    exc_info=True,
+                )
+                live_mcp_names = None
+        return build_canonical_identities(
+            rt._tool_registry,
+            rt.mcp_name_for,
+            rt.operator_npub(),
+            paid_tool_names=rt._tool_func_names,
+            live_mcp_names=live_mcp_names,
+        )

@@ -4689,7 +4689,15 @@ def register_standard_tools(
         functions so they register as ``<slug>_<function_name>``.
     """
     from tollbooth.slug_tools import make_slug_tool
-    from tollbooth.tools import constraints, session
+    from tollbooth.tools import (
+        constraints,
+        identities,
+        nostr_profile,
+        notarization,
+        oauth,
+        properties,
+        session,
+    )
     tool = make_slug_tool(mcp, slug, rt.identity_for)
     # Oracle-delegated tools live under the operator's namespace too —
     # e.g. `schwab_oracle_about` rather than a bare `oracle_about`. This
@@ -5242,36 +5250,7 @@ def register_standard_tools(
             process_id=os.getpid(),
         )
 
-    # -- Onboarding ----------------------------------------------------
-
-    @tool
-    async def get_operator_onboarding_status() -> dict[str, Any]:
-        """Report this operator's configuration readiness.
-
-        Shows which operator settings are configured, which are missing,
-        and how to deliver each missing value. For patron-level credential
-        status, use get_patron_onboarding_status instead. Free.
-        """
-        return await rt.onboarding_status()
-
-    @tool
-    async def get_patron_onboarding_status(patron_npub: str) -> dict[str, Any]:
-        """Report a patron's credential readiness for this operator.
-
-        For set-once services (eXcalibur, TheBrain), shows which patron
-        secrets are configured and which are missing. For dynamic/OAuth2
-        services (Schwab), reports that no patron credentials are needed.
-        Free. Proof of npub ownership is required because credential
-        presence is sensitive information about the patron's setup.
-
-        Args:
-            patron_npub: The patron's Nostr public key (npub1...).
-        """
-        if err := await rt.require_caller_proof(patron_npub):
-            return err
-        return await rt.patron_onboarding_status(patron_npub)
-
-    # -- Session status (tollbooth.tools.session) ----------------------
+    # -- Onboarding and session status (tollbooth.tools.session) -------
 
     session.register(mcp, rt, tool)
 
@@ -5620,115 +5599,13 @@ def register_standard_tools(
         except Exception as e:  # noqa: BLE001
             return {"success": False, "error": str(e)}
 
-    # -- Properties (tollbooth.properties) -----------------------------------
+    # -- Properties (tollbooth.tools.properties) -----------------------------
 
-    @tool
-    async def get_my_properties(npub: str) -> dict[str, Any]:
-        """What you may tune here, and what you set. Free; proof of npub required.
+    properties.register(mcp, rt, tool)
 
-        Each property carries its kind, label, default and whether it follows
-        your account (kept here, on every device) or this device (kept in the
-        browser, so no value is returned for it).
+    # -- OAuth2, when an oauth_provider is configured (tollbooth.tools.oauth) --
 
-        Args:
-            npub: The patron's Nostr public key (npub1...).
-        """
-        from tollbooth.tools.properties import get_my_properties_tool
-        return await get_my_properties_tool(rt, npub)
-
-    @tool
-    async def set_my_property(npub: str, name: str, value: str = "") -> dict[str, Any]:
-        """Set one of your own properties; an empty value returns it to its default.
-
-        Free; proof of npub required. Only properties that follow your account
-        are kept here.
-
-        Args:
-            npub: The patron's Nostr public key (npub1...).
-            name: The property, as get_my_properties lists it.
-            value: Its new value, as text (a list as JSON); empty for the default.
-        """
-        from tollbooth.tools.properties import set_my_property_tool
-        return await set_my_property_tool(rt, npub, name, value)
-
-    if rt.operator_properties:
-        @tool
-        async def get_operator_properties() -> dict[str, Any]:
-            """What the operator may tune — e.g. which LLM model each use runs on —
-            and what each is set to. Free; anyone may read them."""
-            from tollbooth.tools.properties import get_operator_properties_tool
-            return await get_operator_properties_tool(rt)
-
-        @tool
-        async def set_operator_property(name: str, value: str = "") -> dict[str, Any]:
-            """Set one operator property; an empty value returns it to its default.
-
-            RESTRICTED to the operator: the connection must prove the operator's
-            npub. Takes effect on the next call here, and within a minute on
-            every other instance.
-
-            Args:
-                name: The property, as get_operator_properties lists it.
-                value: Its new value, as text (a list as JSON); empty for the default.
-            """
-            from tollbooth.tools.properties import set_operator_property_tool
-            return await set_operator_property_tool(rt, name, value)
-    else:
-        for cap in ("get_operator_properties", "set_operator_property"):
-            rt._tool_registry.pop(capability_uuid(cap), None)
-
-    # -- OAuth2 tools (only if oauth_provider is configured) ----------------
-
-    if rt._oauth_provider is not None:
-        # Tool bodies live in tollbooth.tools.oauth (they read rt._oauth_provider).
-
-        @tool
-        async def begin_oauth(npub: str) -> dict[str, Any]:
-            """Start the OAuth2 authorization flow.
-
-            Returns an authorization URL. Open it in a browser to log in
-            and authorize. Then call ``check_oauth_status`` with the
-            same npub to complete. Free. Proof of npub ownership is
-            required so an observer cannot DOS your account by
-            initiating OAuth flows in your name.
-
-            Do NOT call this pre-emptively. If a session may still be valid,
-            attempt the live tool call first and only begin OAuth when it
-            fails with ``upstream_auth_refresh_needed``. A 'pending'
-            ``check_oauth_status`` is not evidence that an existing session
-            has lapsed.
-
-            Args:
-                npub: Your DPYC patron npub (npub1...).
-            """
-            from tollbooth.tools.oauth import begin_oauth_tool
-            return await begin_oauth_tool(rt, npub)
-
-        @tool
-        async def check_oauth_status(npub: str) -> dict[str, Any]:
-            """Check whether the OAuth2 authorization flow has completed.
-
-            Call after opening the authorization URL from ``begin_oauth``
-            and completing the login in your browser. Free. Proof of npub
-            ownership is required: OAuth status exposes which upstream
-            services a patron has connected.
-
-            A 'pending' result here does NOT prove an existing session has
-            lapsed — it only reports this authorization attempt. To find out
-            whether a session still works, attempt the live call; fall back
-            to ``begin_oauth`` only on an explicit
-            ``upstream_auth_refresh_needed`` error.
-
-            Args:
-                npub: The same Nostr public key (npub1...) used in begin_oauth.
-            """
-            from tollbooth.tools.oauth import check_oauth_status_tool
-            return await check_oauth_status_tool(rt, npub)
-
-    # Prune registry if OAuth not configured
-    if rt._oauth_provider is None:
-        for cap in ("begin_oauth", "check_oauth_status"):
-            rt._tool_registry.pop(capability_uuid(cap), None)
+    oauth.register(mcp, rt, tool)
 
     # -- Npub ownership proof tools ----------------------------------------
     #
@@ -6229,103 +6106,13 @@ def register_standard_tools(
             ),
         }
 
-    # -- Canonical-identity introspection ------------------------------
+    # -- Canonical-identity introspection (tollbooth.tools.identities) --------
 
-    @tool
-    async def list_canonical_identities() -> dict[str, Any]:
-        """Return canonical (tool_id, mcp_name, …) for every tool the wheel exposes.
+    identities.register(mcp, rt, tool)
 
-        The authoritative source for any client (Studio, agents, FE)
-        that needs to know how this MCP identifies its tools.
-        Reconcile uses this output to UUID-join against the stored
-        pricing model — no name-based UUID derivation, no guessing.
+    # -- Nostr profile, kind-0 (tollbooth.tools.nostr_profile) ----------------
 
-        Includes both ToolIdentity-seeded tools and any UUID recorded by
-        ``@paid_tool`` that is missing from the registry. The latter appear
-        with ``registered: false`` (and in the top-level ``unregistered``
-        array) so Reconcile can flag deploy drift instead of silently
-        reporting clean when a live tool was never seeded (#174).
-
-        If the operator renames a function or rebrands a slug, the
-        mcp_name in this output changes but tool_id stays. That's the
-        whole point of the canonical-UUID design.
-
-        Also diffs the live FastMCP wire surface against the registry.
-        Tools exposed on the wire but absent from the registry appear in
-        ``unregistered`` so Reconcile can flag deploy drift instead of
-        silently under-reporting (issue #175).
-
-        Free, no side effects.
-        """
-        from tollbooth.tools.identities import build_canonical_identities
-
-        live_mcp_names: list[str] | None = None
-        if rt._mcp is not None:
-            try:
-                live_tools = await rt._mcp.list_tools()
-                live_mcp_names = [
-                    getattr(t, "name", "") for t in (live_tools or [])
-                ]
-            except Exception:
-                # Best-effort drift signal — never fail the free inventory call.
-                logger.debug(
-                    "list_canonical_identities: live tool surface unavailable",
-                    exc_info=True,
-                )
-                live_mcp_names = None
-        return build_canonical_identities(
-            rt._tool_registry,
-            rt.mcp_name_for,
-            rt.operator_npub(),
-            paid_tool_names=rt._tool_func_names,
-            live_mcp_names=live_mcp_names,
-        )
-
-    # -- Nostr profile (kind-0) tools ----------------------------------
-    # Self-sovereign patron profiles. The wheel READS any npub's public kind-0
-    # and RELAYS a client-signed kind-0 (verifying pubkey+signature) — it never
-    # holds a patron nsec. Frontends call these instead of doing relay I/O.
-
-    @tool
-    async def get_nostr_profile(npub: str = "") -> dict[str, Any]:
-        """Read an npub's public Nostr profile (NIP-01 kind-0 metadata).
-
-        Free, no proof — the data is already public on relays. Returns the
-        latest metadata fields (name, display_name, about, picture, banner,
-        nip05, website, lud16) or an empty profile if none is published.
-
-        Args:
-            npub: The Nostr public key (npub1...) whose profile to read.
-        """
-        if not npub:
-            return {"success": False, "error": "npub is required."}
-        from tollbooth.nostr_profile import fetch_profile
-        prof = await asyncio.to_thread(fetch_profile, npub, None)
-        return {"success": True, "npub": npub, "profile": prof or {}}
-
-    @tool
-    async def publish_nostr_profile(npub: str = "", signed_event: str = "") -> dict[str, Any]:
-        """Publish a CLIENT-SIGNED kind-0 profile to relays for an npub.
-
-        The wheel never holds a patron nsec. The frontend signs the kind-0
-        metadata event with the patron's session key or a NIP-07 extension and
-        passes the signed event (JSON) here; the wheel verifies the signature
-        matches the npub, then relays it to public relays. The signature is the
-        authorization — no proof token, no key custody. Free.
-
-        Args:
-            npub: The patron's Nostr public key the event must be signed by.
-            signed_event: A JSON-encoded, client-signed kind-0 event.
-        """
-        if not npub:
-            return {"success": False, "error": "npub is required."}
-        if not signed_event:
-            return {
-                "success": False,
-                "error": "signed_event is required — a client-signed kind-0 event (JSON).",
-            }
-        from tollbooth.nostr_profile import publish_profile_event
-        return await asyncio.to_thread(publish_profile_event, signed_event, npub, None)
+    nostr_profile.register(mcp, rt, tool)
 
     # -- Constraint Engine tools (tollbooth.tools.constraints) ---------
 
@@ -6569,66 +6356,9 @@ def register_standard_tools(
         cv = await rt.coupons_vault()
         return await _coupons.forget_coupon_tool(cv, resolved, coupon_id)
 
-    # -- OTS notarization tools (opt-in) --------------------------------
+    # -- OTS notarization, opt-in (tollbooth.tools.notarization) --------------
 
-    if rt._ots_enabled:
-        from tollbooth.tools.notarization import (
-            get_notarization_proof_tool,
-            list_notarizations_tool,
-            notarize_ledger_tool,
-        )
-
-        @tool
-        async def notarize_ledger() -> dict[str, Any]:
-            """Build a Merkle tree of all patron balances and submit the root
-            to Bitcoin via OpenTimestamps.
-
-            Operator-only background task. Bitcoin confirmation takes 1-6 hours.
-            Free — no credits required.
-
-            RESTRICTED to operator — requires proof (nsec-signed).
-            """
-            err = await rt.require_caller_proof(rt.operator_npub())
-            if err:
-                return err
-
-            vault = await rt.vault()
-            return await notarize_ledger_tool(vault, ots_calendars=rt._ots_calendars)
-
-        @tool
-        async def get_notarization_proof(
-            notarization_id: str,
-            npub: str,
-        ) -> dict[str, Any]:
-            """Generate a Merkle inclusion proof that a patron's balance was
-            included in a Bitcoin-notarized snapshot.
-
-            Args:
-                notarization_id: The notarization record ID.
-                npub: The patron's Nostr public key (npub1...). The
-                    connection must prove it: whether an npub is in a
-                    snapshot says whether it is a patron here.
-            """
-            if err := await rt.require_caller_proof(npub):
-                return err
-            vault = await rt.vault()
-            return await get_notarization_proof_tool(vault, notarization_id, npub)
-
-        @tool
-        async def list_notarizations(
-            limit: int = 20,
-            status: str = "",
-        ) -> dict[str, Any]:
-            """List recent Bitcoin notarization records.
-
-            Args:
-                limit: Maximum records to return (default 20).
-                status: Optional filter (e.g., 'submitted', 'confirmed').
-            """
-            vault = await rt.vault()
-            return await list_notarizations_tool(
-                vault, limit=limit, status=status or None,
-            )
+    notarization.register(mcp, rt, tool)
 
     # -- Append standard DPYC agent guidance to MCP instructions ----------
 

@@ -4,7 +4,8 @@ These tools periodically commit a Merkle root of all ledger balances to
 Bitcoin via OpenTimestamps. Patrons can independently verify their balance
 was included in a Bitcoin-committed hash.
 
-Zero hot-path impact — fully decoupled from credit tool calls.
+Zero hot-path impact — fully decoupled from credit tool calls. ``register``
+puts the three tools on the wire when the runtime has OTS enabled.
 """
 
 from __future__ import annotations
@@ -13,10 +14,14 @@ import base64
 import binascii
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.ots import MerkleTree, OTSCalendarClient, OTSParseError, walk_timestamp
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -315,3 +320,60 @@ async def list_notarizations_tool(
         "count": len(items),
         "notarizations": items,
     }
+
+
+def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
+    """Register the notarization tools when ``rt`` has OTS enabled."""
+
+    if rt._ots_enabled:
+        @tool
+        async def notarize_ledger() -> dict[str, Any]:
+            """Build a Merkle tree of all patron balances and submit the root
+            to Bitcoin via OpenTimestamps.
+
+            Operator-only background task. Bitcoin confirmation takes 1-6 hours.
+            Free — no credits required.
+
+            RESTRICTED to operator — requires proof (nsec-signed).
+            """
+            err = await rt.require_caller_proof(rt.operator_npub())
+            if err:
+                return err
+
+            vault = await rt.vault()
+            return await notarize_ledger_tool(vault, ots_calendars=rt._ots_calendars)
+
+        @tool
+        async def get_notarization_proof(
+            notarization_id: str,
+            npub: str,
+        ) -> dict[str, Any]:
+            """Generate a Merkle inclusion proof that a patron's balance was
+            included in a Bitcoin-notarized snapshot.
+
+            Args:
+                notarization_id: The notarization record ID.
+                npub: The patron's Nostr public key (npub1...). The
+                    connection must prove it: whether an npub is in a
+                    snapshot says whether it is a patron here.
+            """
+            if err := await rt.require_caller_proof(npub):
+                return err
+            vault = await rt.vault()
+            return await get_notarization_proof_tool(vault, notarization_id, npub)
+
+        @tool
+        async def list_notarizations(
+            limit: int = 20,
+            status: str = "",
+        ) -> dict[str, Any]:
+            """List recent Bitcoin notarization records.
+
+            Args:
+                limit: Maximum records to return (default 20).
+                status: Optional filter (e.g., 'submitted', 'confirmed').
+            """
+            vault = await rt.vault()
+            return await list_notarizations_tool(
+                vault, limit=limit, status=status or None,
+            )
