@@ -28,6 +28,8 @@ import threading
 import time
 from typing import Any
 
+from tollbooth.npub import npub_to_hex
+
 logger = logging.getLogger(__name__)
 
 # Optional imports — graceful degradation if not installed
@@ -82,19 +84,16 @@ def _extract_audit_fields(ledger_json: str) -> dict[str, Any]:
         }
 
 
-def _npub_to_hex(user_id: str) -> str:
-    """Convert an npub bech32 string to hex pubkey.
+def _hex_or_as_is(user_id: str) -> str:
+    """The hex pubkey of an npub ``user_id``; any other id, as it is.
 
-    If the user_id is not an npub, returns it as-is (best effort for
-    the p-tag). Requires pynostr for bech32 decoding.
+    Best effort for the p-tag: an id that is not an npub, or one that does not
+    decode, comes back unchanged rather than failing the audit event.
     """
     if not _HAS_PYNOSTR or not user_id.startswith("npub1"):
         return user_id
     try:
-        from pynostr.key import PublicKey  # type: ignore[import-untyped]
-
-        pk = PublicKey.from_npub(user_id)
-        return pk.hex()
+        return npub_to_hex(user_id)
     except Exception:  # noqa: BLE001
         return user_id
 
@@ -179,7 +178,7 @@ class NostrAuditPublisher:
 
         try:
             fields = _extract_audit_fields(ledger_json)
-            user_hex = _npub_to_hex(user_id)
+            user_hex = _hex_or_as_is(user_id)
             # Short npub prefix for d-tag (first 12 chars of hex pubkey)
             user_short = user_hex[:12] if len(user_hex) >= 12 else user_hex
 

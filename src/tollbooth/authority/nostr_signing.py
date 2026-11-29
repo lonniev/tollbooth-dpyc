@@ -13,17 +13,14 @@ import time
 from typing import Any
 
 from pynostr.event import Event  # type: ignore[import-untyped]
-from pynostr.key import PrivateKey, PublicKey  # type: ignore[import-untyped]
+from pynostr.key import PrivateKey  # type: ignore[import-untyped]
+
+from tollbooth.npub import npub_to_hex
 
 logger = logging.getLogger(__name__)
 
 NOSTR_CERT_KIND = 30079
 """NIP-33 parameterized replaceable event kind for tollbooth certificates."""
-
-
-def _npub_to_hex(npub: str) -> str:
-    """Convert a bech32 npub to hex pubkey string."""
-    return PublicKey.from_npub(npub).hex()
 
 
 class AuthorityNostrSigner:
@@ -79,7 +76,7 @@ class AuthorityNostrSigner:
 
         # Convert operator npub to hex for p-tag (best effort)
         try:
-            operator_hex = _npub_to_hex(operator_npub)
+            operator_hex = npub_to_hex(operator_npub, strict=False)
         except Exception:  # noqa: BLE001
             operator_hex = operator_npub  # fallback: use raw value
 

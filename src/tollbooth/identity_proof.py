@@ -122,12 +122,12 @@ def sign_signature_witness(
     signed request. ``challenge`` is sha256 of the one-time nonce the reply
     answered.
     """
-    from tollbooth.nostr_credentials import _npub_to_hex
+    from tollbooth.npub import npub_to_hex
     from tollbooth.tools.signature import SIGNATURE_WITNESS_TOOL
 
     return _signed_proof_event(operator_nsec, [
         ["u", SIGNATURE_WITNESS_TOOL],
-        ["p", _npub_to_hex(signer_npub)],
+        ["p", npub_to_hex(signer_npub)],
         ["e", reply_event_id],
         ["sha256", statement_hash],
         ["challenge", challenge_hash],

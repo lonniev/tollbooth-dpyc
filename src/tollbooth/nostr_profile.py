@@ -19,6 +19,7 @@ import json
 import logging
 import time
 
+from tollbooth.npub import npub_to_hex
 from tollbooth.relay_fanout import fan_out
 
 logger = logging.getLogger(__name__)
@@ -36,11 +37,6 @@ _PROFILE_FIELDS = {
 # A relay's clock may run a little ahead; a profile dated further ahead than
 # this is refused, or one relay could pin a forgery above every real update.
 _MAX_FUTURE_SECONDS = 600
-
-
-def _npub_to_hex(npub: str) -> str:
-    from pynostr.key import PublicKey  # type: ignore[import-untyped]
-    return PublicKey.from_npub(npub).hex()
 
 
 def _authentic_profile(ev: object, hex_pk: str, now: float) -> tuple[int, dict] | None:
@@ -113,7 +109,7 @@ def fetch_profile(npub: str, relays: list[str] | None = None) -> dict[str, str] 
     from tollbooth.relay_registry import get_relays
     relay_urls = relays or get_relays()
     try:
-        hex_pk = _npub_to_hex(npub)
+        hex_pk = npub_to_hex(npub, strict=False)
     except Exception:  # noqa: BLE001
         return None
 
@@ -195,7 +191,7 @@ def publish_profile_event(
         return {"success": False, "error": "Event must be kind 0 (profile metadata)."}
 
     try:
-        expected = _npub_to_hex(npub)
+        expected = npub_to_hex(npub, strict=False)
     except Exception:  # noqa: BLE001
         return {"success": False, "error": f"Invalid npub: {npub!r}"}
     if signed_event.get("pubkey") != expected:

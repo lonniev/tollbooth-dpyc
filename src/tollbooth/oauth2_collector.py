@@ -31,6 +31,7 @@ import urllib.parse
 import httpx
 
 from tollbooth.mcp_client import JSONRPC_POST_HEADERS
+from tollbooth.npub import npub_to_hex
 from tollbooth.shortlinks import _ensure_mcp_path
 
 logger = logging.getLogger(__name__)
@@ -541,13 +542,11 @@ def oauth_code_key(state: str) -> str:
     return f"{parts[0]}{_STATE_SEP}{parts[2]}"
 
 
-def _npub_to_hex(npub_or_hex: str) -> str:
+def _operator_pubkey_hex(npub_or_hex: str) -> str:
     """Accept npub bech32 or 64-char hex; return 32-byte x-only pubkey hex."""
     value = (npub_or_hex or "").strip()
     if value.startswith("npub1"):
-        from pynostr.key import PublicKey  # type: ignore[import-untyped]
-
-        return PublicKey.from_npub(value).hex()
+        return npub_to_hex(value, strict=False)
     if len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value):
         return value.lower()
     raise OAuthCollectorError(
@@ -599,7 +598,7 @@ def encrypt_collector_code(code: str, operator_pubkey: str) -> str:
         raise ValueError("authorization code must be non-empty")
 
     try:
-        recipient_hex = _npub_to_hex(operator_pubkey)
+        recipient_hex = _operator_pubkey_hex(operator_pubkey)
     except OAuthCollectorError:
         raise
     except Exception as exc:

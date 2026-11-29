@@ -47,6 +47,7 @@ from tollbooth.credential_templates import (
     validate_payload,
 )
 from tollbooth.credential_vault_backend import CredentialVaultBackend
+from tollbooth.npub import npub_to_hex
 from tollbooth.relay_reports import note_relay_failure
 
 logger = logging.getLogger(__name__)
@@ -402,25 +403,6 @@ def _verify_signed_layer(event: dict[str, Any], label: str) -> str:
     return str(signed.id)
 
 
-def _npub_to_hex(npub: str) -> str:
-    """Convert npub bech32 to 32-byte hex pubkey."""
-    if not _HAS_PYNOSTR:
-        raise RuntimeError("pynostr required for npub conversion")
-    if not npub or not npub.startswith("npub1"):
-        raise ValueError(
-            f"Expected an npub (npub1...), got: {npub!r}"
-        )
-    try:
-        return PublicKey.from_npub(npub).hex()
-    except TypeError:
-        # pynostr raises TypeError when bech32 checksum fails
-        # (bech32_decode returns None, which convertbits iterates)
-        raise ValueError(
-            f"Invalid npub — bech32 checksum failed for "
-            f"'{npub[:16]}...'. Verify the npub is correct."
-        )
-
-
 def _hex_to_npub(hex_pubkey: str) -> str:
     """Convert 32-byte hex pubkey to npub bech32."""
     if not _HAS_PYNOSTR:
@@ -690,7 +672,7 @@ class NostrCredentialExchange:
             raise CourierNotReady("NIP-44 module required for outbound DMs.")
 
         try:
-            recipient_hex = _npub_to_hex(recipient_npub)
+            recipient_hex = npub_to_hex(recipient_npub)
         except Exception as exc:
             raise CourierValidationError(
                 f"Invalid recipient npub: {exc}"
@@ -733,7 +715,7 @@ class NostrCredentialExchange:
             raise CourierNotReady("NIP-44 module required for outbound DMs.")
 
         try:
-            recipient_hex = _npub_to_hex(recipient_npub)
+            recipient_hex = npub_to_hex(recipient_npub)
         except Exception as exc:
             raise CourierValidationError(
                 f"Invalid recipient npub: {exc}"
@@ -992,7 +974,7 @@ class NostrCredentialExchange:
         if not self._enabled:
             return False
         try:
-            recipient_hex = _npub_to_hex(recipient_npub)
+            recipient_hex = npub_to_hex(recipient_npub)
         except Exception:  # noqa: BLE001
             return False
 
@@ -1541,7 +1523,7 @@ class NostrCredentialExchange:
             }
 
         try:
-            sender_hex = _npub_to_hex(sender_npub)
+            sender_hex = npub_to_hex(sender_npub)
         except Exception as exc:
             raise CourierValidationError(f"Invalid sender npub: {exc}") from exc
 
