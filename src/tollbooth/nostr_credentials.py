@@ -30,6 +30,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import random
 import re
 import threading
@@ -37,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from tollbooth.constants import ErrorCode
 from tollbooth.credential_templates import (
@@ -306,6 +308,50 @@ _DM_READ_PROBE_TTL = 600.0
 DM_EXPIRES_IN = 600
 #: The longest a sender may keep a DM on the relays.
 DM_EXPIRES_IN_MAX = 30 * 86400
+
+#: The Courier web client: a static page that finds one courier request on its
+#: rendezvous relay and answers it in the browser, signing with the patron's own
+#: key. ``open_channel`` links to it; a deployment may point elsewhere.
+ENV_COURIER_WEB_URL = "TOLLBOOTH_COURIER_WEB_URL"
+DEFAULT_COURIER_WEB_URL = "https://courier.tollbooth-dpyc.com"
+#: Version of the link's fragment format, so the page can read older links.
+COURIER_URL_VERSION = "1"
+
+
+def courier_url(
+    *,
+    relay: str,
+    nonce: str,
+    operator_npub: str,
+    recipient_npub: str,
+    service: str,
+    expires_at: int,
+) -> str:
+    """The Courier web client's link to one open request.
+
+    Every field rides in the URL fragment, which a browser never sends to a
+    server, so no web log records who was asked for what. The fields are hints
+    for finding the request: the rendezvous relay, the nonce, the operator and
+    patron npubs, the service, and when the request stops being answerable.
+    The page trusts only the DM it decrypts and the attestation it verifies.
+    No secret, template field or reply value belongs in this link.
+    """
+    base = os.environ.get(ENV_COURIER_WEB_URL) or DEFAULT_COURIER_WEB_URL
+    base = base.strip().split("#", 1)[0].rstrip("/")
+    fragment = urlencode(
+        {
+            "v": COURIER_URL_VERSION,
+            "relay": relay,
+            "nonce": nonce,
+            "op": operator_npub,
+            "to": recipient_npub,
+            "svc": service,
+            "exp": str(expires_at),
+        },
+        quote_via=quote,
+        safe="",
+    )
+    return f"{base}/#{fragment}"
 
 # NACK copy sent to the sender of a popped courier DM whose anti-replay
 # token did NOT match the open channel. Deliberately does NOT reveal the
@@ -1388,6 +1434,17 @@ class NostrCredentialExchange:
             # form and must copy the payload into a reply by hand.
             result["form_delivered"] = form_delivered
             result["rendezvous_relay"] = committed_relay
+            # The request is answerable until its DM leaves the relays (NIP-40)
+            # or its nonce expires, whichever comes first.
+            link = courier_url(
+                relay=committed_relay,
+                nonce=nonce,
+                operator_npub=self._npub,
+                recipient_npub=recipient_npub,
+                service=service,
+                expires_at=int(min(expiry, time.time() + DM_EXPIRES_IN)),
+            )
+            result["courier_url"] = link
             result["message"] = (
                 f"A welcome DM has been sent to {recipient_npub} via {committed_relay}. "
                 f"Tell the user to look for a DM containing the session phrase "
@@ -1396,7 +1453,9 @@ class NostrCredentialExchange:
                 f"They MUST reply on the rendezvous relay {committed_relay} "
                 f"(included in the DM body) using the @@@ format shown. "
                 f"Then call receive_credentials with their npub, the service, "
-                f"and the session phrase \"{nonce}\" as the nonce argument."
+                f"and the session phrase \"{nonce}\" as the nonce argument. "
+                f"Or give the user this link to read and answer the request in "
+                f"their browser: {link}"
             )
             result["relay_propagation_note"] = (
                 f"Reply must land on {committed_relay} — the courier listens there. "
