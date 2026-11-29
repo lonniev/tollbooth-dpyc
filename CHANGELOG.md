@@ -5,6 +5,92 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.133.0] — 2026-11-29
+
+### Added
+
+- A courier request now links to the Courier web client. When
+  `open_channel` sends a welcome DM, its result carries `courier_url`, and
+  its message tells the agent to give the user that link. The page finds the
+  request on its rendezvous relay and answers it in the browser, so the patron
+  needs no Nostr client and no hand-edited `@@@` lines. The link's fragment
+  holds only hints (`v`, `relay`, `nonce`, `op`, `to`, `svc`, `exp`), never a
+  secret, a template field or a reply value; a browser never sends a fragment
+  to a server. `TOLLBOOTH_COURIER_WEB_URL` points it elsewhere (default
+  `https://courier.tollbooth-dpyc.com`).
+
+### Changed
+
+- `register_standard_tools` begins moving out of `runtime.py`, one tool group per
+  module: each `tollbooth/tools/<area>.py` that owns tools exports
+  `register(mcp, rt, tool)`, and `register_standard_tools` calls it where the group
+  used to be defined. First to move: `session_status` (to `tools/session.py`) and
+  the Constraint Engine tools `check_price` and `list_constraint_types` (to
+  `tools/constraints.py`). No tool's name, schema, description, behaviour or order
+  changes; a new test pins the whole registered surface so no later step can
+  change it unnoticed.
+
+- Six more tool groups register from their own `tollbooth/tools/*` module instead
+  of inline in `register_standard_tools`: the onboarding-status tools (joining
+  `session_status` in `tools/session.py`), the property tools, the OAuth2 pair,
+  `list_canonical_identities`, the Nostr profile tools (new
+  `tools/nostr_profile.py`) and the OTS notarization tools. Each module's
+  `register` keeps its group's conditional registry pruning. Tool names, schemas,
+  descriptions, instructions and registration order are unchanged; the
+  tool-surface snapshot is identical.
+
+- The coupon tools (`mint_coupon`, `list_coupons`, `update_coupon`, `delete_coupon`,
+  `redeem_coupon`, `list_my_coupons`, `forget_coupon`) register from
+  `tollbooth/tools/coupons.py`, beside the bodies they delegate to, instead of
+  inline in `register_standard_tools`. Names, schemas, descriptions and order are
+  unchanged; the tool-surface snapshot is identical.
+
+- The field-level credential tools (`update_patron_credential`,
+  `update_operator_credential`, `delete_patron_credential`,
+  `delete_operator_credential`, `get_patron_credential_fields`) register from the
+  new `tollbooth/tools/credentials.py` instead of inline in
+  `register_standard_tools`. Names, schemas, descriptions and order are
+  unchanged; the tool-surface snapshot is identical.
+
+- The credit tools (`check_balance`, `purchase_credits`, `check_payment`,
+  `restore_credits`, `account_statement`, `account_statement_infographic`) register
+  from `tollbooth/tools/credits.py`, and `report_issue` from
+  `tollbooth/tools/report_issue.py`, instead of inline in `register_standard_tools`.
+  The credit module takes `slug` and `service_name` as keyword-only arguments, the
+  first module to do so. Names, schemas, descriptions and order are unchanged; the
+  tool-surface snapshot is identical.
+
+- The Secure Courier tools (with the conditional patron-credential pair and its
+  registry prune), the npub ownership proof tools and the peer grant tools
+  register from `tollbooth/tools/courier.py`, `proof.py` and `peer.py`, instead of
+  inline in `register_standard_tools`. Each takes only the keyword-only extras it
+  uses (`slug` and/or `service_name`). Names, schemas, descriptions and order are
+  unchanged; the tool-surface snapshot is identical.
+
+- `service_status` and `held_identities` register from `tollbooth/tools/status.py`
+  (keyword-only `slug`, `service_name`, `service_version`), and `request_echo` from
+  `tollbooth/tools/request_echo.py`, which now also holds its `_as_plain_dict`
+  helper. Names, schemas, descriptions and order are unchanged; the tool-surface
+  snapshot is identical.
+
+- The Oracle tools (new `tollbooth/tools/oracle.py`, which also builds the
+  `<slug>_oracle_` decorator and holds `_call_oracle`), the pricing-model tools
+  (`tollbooth/tools/pricing.py`), the Authority tools `check_authority_balance`,
+  `request_adoption` and `adoption_status` (new `tollbooth/tools/adoption.py`) and
+  `restore_neon_schema` (new `tollbooth/tools/schema.py`) register from their own
+  modules instead of inline in `register_standard_tools`.
+- `tools/list` order: `check_authority_balance` now follows the pricing-model
+  tools, next to `request_adoption`, instead of preceding them. No tool's name,
+  schema or description changed.
+
+- `register_standard_tools` is now its setup (slug decorator, holder auth,
+  JSON-argument middleware) plus one ordered list of `tools/*` `register` calls:
+  105 lines, down from 2,365, and `runtime.py` is 4,726 lines, down from 7,050.
+  The DPYC agent guidance and the holder-auth "Connecting" section move to the
+  new `tollbooth/instructions.py` (`append_agent_guidance`). The instructions
+  text, every tool and the registration order are unchanged; the tool-surface
+  snapshot is identical.
+
 ## [0.132.0] — 2026-11-29
 
 ### Changed
