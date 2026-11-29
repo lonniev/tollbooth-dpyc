@@ -19,7 +19,7 @@ import logging
 import time as _time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from tollbooth.constants import ErrorCode as _EC_MODULE
@@ -339,21 +339,23 @@ async def send_approval_request(
 ) -> dict[str, Any]:
     """DM *patron_npub* an approval form on the ``service#channel`` channel.
 
-    Refuses to replace a channel opened too recently, purges the patron's
-    stale DMs except replies to their other open approval channels, opens the
-    channel bound to *holder* (only it may collect the reply), and returns the
-    nonce and rendezvous relay. *label* and *receive_tool* word the result.
+    When this channel already holds a request the patron can still answer,
+    returns that request's nonce and relay and sends nothing. Otherwise purges
+    the patron's stale DMs except replies to their other open approval
+    channels, opens the channel bound to *holder* (only it may collect the
+    reply), and returns the nonce and rendezvous relay. *label* and
+    *receive_tool* word the result.
     """
     state = f"{service}#{channel}"
-    # Refuse a replacement before the purge: the purge pops this patron's DMs,
-    # which would take a reply to the channel that is still open.
+    # A request still open on this channel is answered, not replaced:
+    # open_channel hands its nonce back to the holder it is bound to and
+    # refuses anyone else. Either way the purge must not run, because it pops
+    # this patron's DMs, which would take the reply to the open request.
     try:
-        wait = await courier._exchange.seconds_until_reopen(patron_npub, state)
+        still_open = await courier._exchange.open_request(patron_npub, state)
     except Exception:
-        logger.debug("reopen check failed", exc_info=True)
-        wait = 0
-    if wait:
-        return CourierChannelBusy(wait).to_response()
+        logger.debug("open request check failed", exc_info=True)
+        still_open = None
 
     # Purge stale DMs for this patron before sending a fresh challenge, except
     # replies to another holder's open proof request: those are still wanted.
@@ -373,12 +375,13 @@ async def send_approval_request(
             exchange._pop_event(candidate.get("id", ""))
         return len(stale)
 
-    try:
-        n_purged = await asyncio.to_thread(_purge_stale)
-        if n_purged:
-            logger.info("Purged %d stale DM(s) for %s", n_purged, patron_npub[:20])
-    except Exception:
-        logger.debug("best-effort stale-DM purge failed", exc_info=True)
+    if still_open is None:
+        try:
+            n_purged = await asyncio.to_thread(_purge_stale)
+            if n_purged:
+                logger.info("Purged %d stale DM(s) for %s", n_purged, patron_npub[:20])
+        except Exception:
+            logger.debug("best-effort stale-DM purge failed", exc_info=True)
 
     try:
         _greeting = greeting
@@ -390,7 +393,6 @@ async def send_approval_request(
         # Stamp the request time into the preamble so the patron can see
         # when the challenge was raised. Kept to a single terse line — proof
         # DMs are succinct notifications, not documents.
-        from datetime import datetime
         requested_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
         _greeting = f"{_greeting}\nRequested: {requested_at}"
         # Best-effort operator-observed provenance of the triggering client —
@@ -432,6 +434,22 @@ async def send_approval_request(
     # The challenge phrase and rendezvous relay from the channel result.
     nonce = result.get("nonce", "")
     rendezvous_relay = result.get("rendezvous_relay", "")
+
+    if result.get("request_still_open"):
+        until = datetime.fromtimestamp(result["answerable_until"], UTC).strftime("%H:%M UTC")
+        return {
+            "success": True,
+            "nonce": nonce,
+            "rendezvous_relay": rendezvous_relay,
+            "request_still_open": True,
+            "answerable_until": result["answerable_until"],
+            "message": (
+                f"A {label.lower()} to this npub is already open, and its DM is "
+                f"still waiting on {rendezvous_relay} until {until}. No new DM "
+                f"was sent: the patron answers that one. Call {receive_tool} "
+                f"with this same nonce after the patron confirms they replied."
+            ),
+        }
 
     response: dict[str, Any] = {
         "success": True,
@@ -563,7 +581,6 @@ async def receive_npub_proof_tool(
     else:
         duration_human = f"{ttl_display // 60} minute{'s' if ttl_display >= 120 else ''}"
 
-    from datetime import datetime
     expires_dt = datetime.fromtimestamp(expires_at_ts, tz=UTC)
     expires_str = expires_dt.strftime("%Y-%m-%d %H:%M UTC")
 

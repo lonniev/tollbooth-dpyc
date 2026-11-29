@@ -310,7 +310,7 @@ async def test_two_channels_for_one_npub_and_service_stay_apart():
     assert ex._pending_nonces[(npub, "schwab-operator#a")][0] == first["nonce"]
     assert ex._pending_nonces[(npub, "schwab-operator#b")][0] == second["nonce"]
     assert (npub, "schwab-operator") not in ex._pending_nonces
-    assert await ex.seconds_until_reopen(npub, "schwab-operator#a") > 0
+    assert (await ex.open_request(npub, "schwab-operator#a")).nonce == first["nonce"]
     assert await ex._resolve_pinned_record(
         npub, "schwab-operator#a", first["nonce"], bound_to="h1",
     ) == (RELAY, None)
