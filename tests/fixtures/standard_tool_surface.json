@@ -1,0 +1,3918 @@
+{
+  "all_off": {
+    "instructions": "Operator's own words.\n\n## Troubleshooting Tool Failures\n\nWhen a tool call fails, **read the error message** \u2014 it tells you what went wrong and what to do next. Common causes:\n\n- **proof is required** \u2192 Call `request_npub_proof` then `receive_npub_proof` to prove npub ownership. The proof lasts as long as the patron chose in their reply (2 hours by default, at most 90 days); `check_proof_status` says until when. Renew with a fresh request/receive cycle.\n- **Insufficient credit balance** \u2192 Call `purchase_credits` to top up.\n- **Operator credentials not delivered yet** \u2192 This is a lifecycle state, not an error. The operator needs to deliver API credentials via Secure Courier. Do NOT tell the patron to 'fix the deployment' or 'inject environment variables' \u2014 credential delivery is a Secure Courier flow, not a platform configuration issue.\n- **Service unavailable / persistence layer unreachable / only bootstrap tools** \u2192 The MCP is warming up after idle (serverless cold start). This is normal \u2014 retry in 10-15 seconds. Do NOT diagnose as an infrastructure outage or suggest the operator check their deployment. The second request almost always succeeds.\n- **Upstream API authentication failure** \u2192 Only if the error explicitly mentions token expiry or an upstream auth error.\n\n**IMPORTANT \u2014 Don't Pester Your Customer:** Do NOT ask the patron to re-authenticate, re-authorize, or re-do OAuth unless the error message specifically says the upstream token is expired or invalid. Token expiry is only one of many possible causes. Speculatively re-running OAuth or credential flows wastes the patron's time and is the opposite of what DPYC stands for.\n\n## Secure Courier \u2014 Human in the Loop\n\nAll Secure Courier flows (`request_credential_channel` / `receive_credentials`, `request_npub_proof` / `receive_npub_proof`) require a human to read a Nostr DM and reply manually. After calling a `request_*` tool, **STOP and wait** for the user to confirm they have replied. Do NOT poll, retry, or speculatively call `receive_*` \u2014 each receive call **destructively drains** all DMs from the relay. If you call it before the human replies, their message will be lost. One request, one wait, one receive.",
+    "registration_order": [
+      "x_check_balance",
+      "x_purchase_credits",
+      "x_check_payment",
+      "x_restore_credits",
+      "x_account_statement",
+      "x_account_statement_infographic",
+      "x_report_issue",
+      "x_service_status",
+      "x_held_identities",
+      "x_request_echo",
+      "x_get_operator_onboarding_status",
+      "x_get_patron_onboarding_status",
+      "x_session_status",
+      "x_request_credential_channel",
+      "x_receive_credentials",
+      "x_forget_credentials",
+      "x_update_patron_credential",
+      "x_update_operator_credential",
+      "x_delete_patron_credential",
+      "x_delete_operator_credential",
+      "x_get_patron_credential_fields",
+      "x_get_my_properties",
+      "x_set_my_property",
+      "x_request_npub_proof",
+      "x_receive_npub_proof",
+      "x_check_proof_status",
+      "x_request_peer_grant",
+      "x_receive_peer_grant",
+      "x_list_peer_grants",
+      "x_revoke_peer_grant",
+      "x_oracle_how_to_join",
+      "x_oracle_get_tax_rate",
+      "x_oracle_lookup_member",
+      "x_oracle_about",
+      "x_oracle_network_advisory",
+      "x_oracle_lightning_wallets",
+      "x_check_authority_balance",
+      "x_get_pricing_model",
+      "x_set_pricing_model",
+      "x_reset_pricing_model",
+      "x_request_adoption",
+      "x_adoption_status",
+      "x_restore_neon_schema",
+      "x_list_canonical_identities",
+      "x_get_nostr_profile",
+      "x_publish_nostr_profile",
+      "x_check_price",
+      "x_list_constraint_types",
+      "x_mint_coupon",
+      "x_list_coupons",
+      "x_update_coupon",
+      "x_delete_coupon",
+      "x_redeem_coupon",
+      "x_list_my_coupons",
+      "x_forget_coupon"
+    ],
+    "registry_capabilities": [
+      "account_statement",
+      "account_statement_infographic",
+      "adoption_status",
+      "check_authority_balance",
+      "check_balance",
+      "check_payment",
+      "check_price",
+      "check_proof_status",
+      "delete_coupon",
+      "delete_operator_credential",
+      "delete_patron_credential",
+      "forget_coupon",
+      "forget_credentials",
+      "get_my_properties",
+      "get_nostr_profile",
+      "get_operator_onboarding_status",
+      "get_patron_credential_fields",
+      "get_patron_onboarding_status",
+      "get_pricing_model",
+      "held_identities",
+      "list_canonical_identities",
+      "list_constraint_types",
+      "list_coupons",
+      "list_my_coupons",
+      "list_peer_grants",
+      "mint_coupon",
+      "oracle_about",
+      "oracle_get_tax_rate",
+      "oracle_how_to_join",
+      "oracle_lightning_wallets",
+      "oracle_lookup_member",
+      "oracle_network_advisory",
+      "publish_nostr_profile",
+      "purchase_credits",
+      "receive_credentials",
+      "receive_npub_proof",
+      "receive_peer_grant",
+      "redeem_coupon",
+      "report_issue",
+      "request_adoption",
+      "request_credential_channel",
+      "request_echo",
+      "request_npub_proof",
+      "request_peer_grant",
+      "reset_pricing_model",
+      "restore_credits",
+      "restore_neon_schema",
+      "revoke_peer_grant",
+      "service_status",
+      "session_status",
+      "set_my_property",
+      "set_pricing_model",
+      "update_coupon",
+      "update_operator_credential",
+      "update_patron_credential"
+    ],
+    "returned_decorator_prefixes_slug": true,
+    "tools": [
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check a patron's credit balance at this operator.\n\nThis is the patron's spending balance \u2014 credits purchased via\nLightning for tool calls at this operator. For the operator's\nown balance at the Authority (needed to certify patron purchases),\nuse authority_check_balance instead.\n\nFree \u2014 no credits required. Proof of npub ownership is required\nto prevent anyone-with-the-registry from enumerating balances; a peer\nthe patron approved (``request_peer_grant``) may check it too.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The Nostr public key (npub1...) whose balance to check.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_balance",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check balance"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Buy credits via Bitcoin Lightning.\n\nCreates a Lightning invoice. Pay it with any Lightning wallet,\nthen call check_payment to confirm. Proof of npub ownership is\nrequired so credits land in the correct ledger; a peer the patron\napproved (``request_peer_grant``) may buy credits for them.\n\nFree \u2014 no credits required to call.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "amount_sats": {
+              "default": 1000,
+              "description": "Satoshis to purchase (default 1000).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) the credits will fund.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_purchase_credits",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Buy credits"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Check the payment status of a Lightning invoice.\n\nCall after paying the invoice from purchase_credits. While the\ninvoice is unpaid, the result carries its checkout_link and\nlightning_invoice again, so the patron can pay it from another device.\nFree \u2014 no credits required. Proof of npub ownership is required\nto prevent credit-grant front-running by an observer of the\ninvoice ID.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "invoice_id": {
+              "description": "The invoice ID returned by purchase_credits.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) that purchased the invoice.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "invoice_id",
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_payment",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check payment"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Credit a patron's ledger from a BTCPay-settled invoice.\n\n**RESTRICTED to the operator** \u2014 the operator owns the books and is\nthe only party who can issue a manual credit grant. Patrons who\nbelieve they paid but never got credits must escalate to the\noperator's support, who then invokes this tool on their behalf.\n\nUse cases: cold-start vault races during check_payment, credential\ndelivery hiccups, patrons closing Top-Off sheets before settle,\nany infrastructure incident that left an invoice settled at BTCPay\nbut uncredited on the operator's ledger.\n\nIdempotent \u2014 if the invoice is already credited (in the patron's\n``credited_invoices``), returns success with credits_granted=0.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "invoice_id": {
+              "description": "The BTCPay invoice ID to verify and credit.",
+              "type": "string"
+            },
+            "patron_npub": {
+              "description": "The patron's npub whose ledger receives the grant.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "invoice_id",
+            "patron_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_restore_credits",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Restore credits"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Generate a patron's account statement at this operator.\n\nReturns the patron's purchase history, active credit tranches,\nper-tool usage breakdown, and recent daily usage logs. This is\nthe patron's spending account \u2014 not the operator's Authority\ntax balance.\n\nFree \u2014 no credits consumed. Proof of npub ownership is required\nto prevent statement-scraping of arbitrary patrons; a peer the patron\napproved (``request_peer_grant``) may read it too.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "default": 30,
+              "description": "Number of days of daily usage history to include (default 30).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_account_statement",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Account statement"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Generate a visual SVG infographic of your account statement.\n\nReturns the same data as account_statement, rendered as a dark-themed\nSVG graphic with balance hero, metrics cards, health gauge, tranche\ntable, and tool usage breakdown. Costs 1 api_sat per call. Proof is\nverified by ``debit_or_deny`` before any cost is incurred.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "default": 30,
+              "description": "Number of days of daily usage history to include (default 30).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) whose statement to render.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_account_statement_infographic",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Account statement infographic"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "File a field report about this service as a GitHub issue on the operator's repo.\n\nFound a tool's metadata or response wrong or confusing? Report it where the tool\nlives. The **author of record is your npub** \u2014 no npub / no proof, no issue \u2014 and it\nis stamped into the issue so the report is attributed to you, not the operator. Costs\na small fee (a free write to an issue tracker would be abused). The report is PUBLIC\nand goes to the maintainers' normal triage; nothing is verified here.\n\nReturns the filed issue's repo, number, and url. If this operator has not enabled\nfield reports, returns an \"issue reporting not configured\" situation and you are not\ncharged.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "description": "The details \u2014 which tool, what was wrong, what you expected.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "Your Nostr public key (npub1...); the report's author of record.",
+              "type": "string"
+            },
+            "title": {
+              "description": "One-line summary of the problem.",
+              "type": "string"
+            },
+            "tool_name": {
+              "default": "",
+              "description": "Optional: the specific tool the report is about\n(e.g. \"schwab_get_option_chain\").",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "title",
+            "body"
+          ],
+          "type": "object"
+        },
+        "name": "x_report_issue",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Report an issue"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check the health and configuration of this service. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_service_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Service status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List the npubs this connection holds, with when each proof expires. Free.\n\nA connection that authenticates with a holder bearer keeps every npub\nproven through it; a paid call then needs only `npub`. Nothing secret\nis returned.\n\n``peer_of`` lists the patrons who let one of those npubs see their\naccount and pay for them (``request_peer_grant``).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_held_identities",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Held identities"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Echo what the client sent with this request. Free.\n\nReports the URL path and query, the headers, the cookies and the MCP\nrequest ``_meta``. Values are SHA-256 fingerprints, so nothing a client\nsends is repeated back; equal fingerprints mean equal values. Call it\nfrom two conversations and compare: a value that stays the same within\none and changes between them identifies the conversation.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_request_echo",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request echo"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Report this operator's configuration readiness.\n\nShows which operator settings are configured, which are missing,\nand how to deliver each missing value. For patron-level credential\nstatus, use get_patron_onboarding_status instead. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_get_operator_onboarding_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Operator onboarding status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Report a patron's credential readiness for this operator.\n\nFor set-once services (eXcalibur, TheBrain), shows which patron\nsecrets are configured and which are missing. For dynamic/OAuth2\nservices (Schwab), reports that no patron credentials are needed.\nFree. Proof of npub ownership is required because credential\npresence is sensitive information about the patron's setup.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "patron_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_patron_onboarding_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Patron onboarding status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check operator readiness. Returns the operator lifecycle\nstate and clear guidance on what to do next. Free.\n\nLifecycle states:\n- ready: Vault AND pricing model verified on this call. Proceed with\n  tool calls \u2014 this is the answer the moment the vault is up.\n- warming_up: Persistence could not be reached on this call (a\n  transient failure, seen, not assumed). Retry; the next call\n  completes the bootstrap. Never reported on a clock.\n- misconfigured: Persistence rejected a query with a permanent SQL\n  error (permission denied, missing relation). Paid tools will fail\n  until the operator repairs the database \u2014 retrying does not help.\n- quota_exceeded: The persistence provider (Neon) answered HTTP 402 \u2014\n  the operator's database has exhausted its compute/storage quota, so\n  the books are locked for billing. Paid tools fail; retrying does NOT\n  help. The operator's Authority must restore capacity (upgrade the\n  plan or wait for the quota reset). Free tools remain available.\n- not_registered: Operator has no Authority relationship yet. Call request_adoption first.\n- no_identity: Operator nsec is not configured. Deployment issue.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Optional. If supplied and the connection proves\nit, the response includes an ``upstream_oauth`` block with\nthe patron's stored OAuth token expiry (runtime-derived from\nvault state) so a client can refresh proactively rather than\nreactively after a stale-token failure. Without that proof\nthe block is left out and the rest of the answer is the same:\nwhich upstream accounts a patron linked is theirs to see.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_session_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Session status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Open a Secure Courier channel for credential delivery.\n\nThis is the CREDENTIAL-DELIVERY flow \u2014 use it to hand over a service\nsecret (API keys, tokens). To merely prove you control an npub (the\nusual answer to a ``proof_required`` error), use ``request_npub_proof``\ninstead. Note: dynamic/OAuth2 services (e.g. Schwab) need NO couriered\nsecret \u2014 check ``service_status`` first.\n\nSends a welcome DM with a credential template. The recipient\nmust read the DM in their Nostr client, fill in the fields,\nand reply manually. **This is a human-in-the-loop flow.**\n\nAfter calling this tool, STOP and tell the user what to do.\nWait for the user to confirm they have replied before calling\n``receive_credentials``. Do NOT poll or retry \u2014 each\n``receive_credentials`` call destructively drains the relay\nmailbox.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "sender_npub": {
+              "default": "",
+              "description": "Required. The npub to send the template to.",
+              "type": "string"
+            },
+            "service": {
+              "default": "",
+              "description": "Required. The credential service name (e.g.,\nfrom get_operator_onboarding_status or get_patron_onboarding_status).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_credential_channel",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Open credential channel"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Pick up credentials from the Secure Courier.\n\nCompletes the CREDENTIAL-DELIVERY flow (the ownership-proof\ncounterpart is ``receive_npub_proof``).\n\n**Call this only after the user confirms they have replied.**\nDeterministic, one-shot retrieval: name the response you want with\n``(sender_npub, service, nonce)`` and the tool drains ONLY the\nrendezvous relay that channel was pinned to. Every popped DM with the\nwrong session phrase is deleted and its sender is NACK'd; the first DM\nwith the matching phrase is accepted (ACK'd) and the scan stops. If\nnone match, the queue is drained and a ``courier_not_found`` result is\nreturned. Do NOT poll, loop, or retry.\n\nOn success, the payment processor client is reinitialized from the\nnew credentials \u2014 no server restart needed.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "Required. The session phrase request_credential_channel\nreturned (and the welcome DM shows); it names the reply to\ncollect.",
+              "type": "string"
+            },
+            "sender_npub": {
+              "default": "",
+              "description": "Required. The npub that sent the credentials.",
+              "type": "string"
+            },
+            "service": {
+              "default": "",
+              "description": "Required. The credential service name (must match\nthe service used in request_credential_channel).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_credentials",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive credentials"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Delete vaulted credentials for a specific service and npub.\n\nFor operator credentials, pass the operator's own npub. For patron\ncredentials, pass the patron's npub. Always requires proof of\nnpub ownership \u2014 a deletion is as destructive as a write.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The Nostr public key (npub1...) whose credentials to forget.",
+              "type": "string"
+            },
+            "service": {
+              "description": "The credential service to forget.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "service",
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_forget_credentials",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Forget credentials"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Add or update a single patron credential field.\n\nMerges into existing stored credentials without affecting\nother fields. Useful for setting an account identifier\nafter OAuth, changing a default brain, etc. Free. Proof of\nnpub ownership is required \u2014 this is a write to the patron's\nsensitive credential vault.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The credential field name to set.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            },
+            "value": {
+              "description": "The value to store.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "field",
+            "value"
+          ],
+          "type": "object"
+        },
+        "name": "x_update_patron_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Update patron credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Add or update a single operator secret field.\n\nMerges into the operator's stored credentials without touching the\nothers \u2014 the field-level counterpart to re-delivering the whole\nbundle over Secure Courier. Use it to rotate one secret (a reissued\n``btcpay_api_key``, say) without restating the six you did not\nchange, where any field omitted from a courier reply is destroyed.\n\nThe value is never echoed back. RESTRICTED to the operator \u2014\nthe connection must prove the operator's npub.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The operator credential field to set. Must be declared\nin the operator's credential template.",
+              "type": "string"
+            },
+            "value": {
+              "description": "The value to store.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "field",
+            "value"
+          ],
+          "type": "object"
+        },
+        "name": "x_update_operator_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Update operator credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Remove a single patron credential field.\n\nDeletes one field from stored credentials without affecting\nother fields. Free. Proof of npub ownership is required \u2014\nthis is a write to the patron's sensitive credential vault.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The credential field name to remove.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "field"
+          ],
+          "type": "object"
+        },
+        "name": "x_delete_patron_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Delete patron credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Remove a single operator secret field.\n\nDeletes one key from the operator's encrypted credential blob without\ntouching the others \u2014 the field-level counterpart to\n``forget_credentials``, which wipes the whole row. Use it to retire a\nleftover after an SDK cutover (a Prefect key after Modal, or a stored\nbut untemplated orphan like ``anthropic_api_key``) without taking the\noperator down for a full re-delivery.\n\nStored-but-untemplated fields are first-class: the delete is keyed on\nwhat is vaulted, not on what the current template declares. Idempotent\n\u2014 already-absent fields report ``removed: false`` without rewriting\nthe vault. RESTRICTED to the operator \u2014 the connection must\nprove the operator's npub.\nA deletion is as destructive as a write.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The operator credential field to remove (templated or not).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "field"
+          ],
+          "type": "object"
+        },
+        "name": "x_delete_operator_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Delete operator credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List stored patron credential field names (not values).\n\nReturns the names of fields stored for a patron, plus each\nfield's ``delivered_at`` ISO-8601 timestamp when known (null\nfor secrets vaulted before timestamps were recorded). Values\nare never exposed \u2014 use this to verify which fields are\nconfigured and how old each one is. Free. Proof of npub\nownership is required: the list of configured fields is itself\nsensitive (reveals which integrations a patron has set up).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_patron_credential_fields",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Patron credential fields"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "What you may tune here, and what you set. Free; proof of npub required.\n\nEach property carries its kind, label, default and whether it follows\nyour account (kept here, on every device) or this device (kept in the\nbrowser, so no value is returned for it).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_my_properties",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "My properties"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Set one of your own properties; an empty value returns it to its default.\n\nFree; proof of npub required. Only properties that follow your account\nare kept here.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "The property, as get_my_properties lists it.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            },
+            "value": {
+              "default": "",
+              "description": "Its new value, as text (a list as JSON); empty for the default.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "name"
+          ],
+          "type": "object"
+        },
+        "name": "x_set_my_property",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Set my property"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Request npub ownership proof from a patron via Nostr DM.\n\nThis is the npub-OWNERSHIP-PROOF flow \u2014 use it when a call returns\n``proof_required``. It proves the caller controls an npub; it does\nNOT deliver any service secret. To hand an operator its API keys or\nOAuth secrets, use ``request_credential_channel`` instead.\n\nSends a challenge DM that the patron must sign and reply to\nusing their Nostr client. **This is a human-in-the-loop flow.**\n\nAfter calling this tool, STOP and tell the user to check their\nNostr client and reply to the challenge. Wait for the user to\nconfirm they have replied before calling ``receive_npub_proof``.\nDo NOT poll or retry \u2014 each ``receive_npub_proof`` call\ndestructively drains the relay mailbox.\n\n**Returns** a ``nonce`` \u2014 the one-time challenge phrase shown in the\nDM. Pass it to ``receive_npub_proof`` to collect the reply. It names\nthe reply; on its own it authorizes nothing.\n\n**Lifecycle:** ``receive_npub_proof`` puts the npub into this\nconnection's wallet until the duration the patron named in their\nreply. When it expires, call ``request_npub_proof`` again for a fresh\nchallenge, then wait for the user, then call ``receive_npub_proof``.\n\nFree.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron's npub to request proof from.",
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "description": "Optional. A human-readable purpose for the request\n(\"I'm working on your request XYZ and need the Operator to do\nABC for you\"). Signed into the provenance attestation and shown\nin the DM, so the recipient sees *why* they are being asked \u2014\nespecially useful when the signer is unknown to them.",
+              "type": "string"
+            },
+            "verify_at": {
+              "default": "",
+              "description": "Optional. A free-form statement of WHERE you (the\ninitiating agent) already showed this proof's one-time code to\nthe user \u2014 a URL, or \"your Claude.ai conversation\", \"the Grok\nsession\". The OAuth 2.0 Device Grant ``verification_uri``,\ngeneralized: the user approves only if the code in the DM matches\nthe one you displayed there, so an unsolicited request they've\nnever seen is refused. Signed into the attestation.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_npub_proof",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request npub proof"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Receive npub ownership confirmation from a patron.\n\nCompletes the npub-OWNERSHIP-PROOF flow (the credential-delivery\ncounterpart is ``receive_credentials``). Call it on an OAuth (holder)\nconnection: the proven npub goes into that connection's wallet, and\nevery later call on it names only the npub.\n\n**Call this only after the user confirms they have replied.**\nDeterministic, one-shot retrieval: name the response with\n``(patron_npub, nonce)`` \u2014 the ``nonce`` being the value returned by\n``request_npub_proof``. The tool drains ONLY the pinned rendezvous\nrelay that challenge was published on, stopping at the DM whose\nphrase matches. Mismatched DMs are deleted and NACK'd (without\nrevealing the expected phrase). If called before the user replies,\ntheir message will never be found. Do NOT poll, loop, or retry.\n\nThe signed DM itself proves npub ownership (the patron's nsec signed\nit). Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "Required. The phrase ``request_npub_proof`` returned.",
+              "type": "string"
+            },
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron's npub to receive proof from.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_npub_proof",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive npub proof"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check whether this connection proves an npub, and until when.\n\nMirrors ``check_oauth_status`` for the npub-proof flow: a calling\nagent can ask \"will my next paid call be accepted?\" before burning\ncredits on a guaranteed failure. A request signed by the npub's key\nalways proves it; a holder connection proves it while the grant its\nwallet holds is unexpired and unrevoked.\n\nFree, no side effects \u2014 touches no relay.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron's npub (npub1...).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_check_proof_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check proof status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Start a peer grant (sponsorship): a peer sees a patron's account and pays for them.\n\nEither party starts it. The caller proves one of the two npubs and the\nother gets an approval DM: a peer offers to sponsor the patron, or the\npatron asks the peer to sponsor them. Once approved, the peer may call\n``check_balance``, ``account_statement``, ``purchase_credits`` and\n``check_payment`` for the patron \u2014 never spend their balance.\n\n**Human-in-the-loop:** after calling this, STOP and wait for the user\nto confirm the other party replied, then call ``receive_peer_grant`` once.\n\nFree.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose account the peer would see.",
+              "type": "string"
+            },
+            "peer_npub": {
+              "default": "",
+              "description": "Required. The peer (sponsor). This connection proves one of the two.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_peer_grant",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Collect the other party's approval and record the peer grant.\n\n**Call this only after the user confirms the other party replied.** It\ndrains only the pinned relay, once. The caller proves the same npub it\nproved for ``request_peer_grant``. The grant lasts as long as the\napprover chose in their reply (30 days by default, at most 90). Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "Required. The phrase ``request_peer_grant`` returned.",
+              "type": "string"
+            },
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose account the peer would see.",
+              "type": "string"
+            },
+            "peer_npub": {
+              "default": "",
+              "description": "Required. The peer (sponsor).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_peer_grant",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List an npub's peer grants here, both ways. Free.\n\n``peers``: the npubs it lets see its account and pay for it.\n``patrons``: the accounts that let it see theirs and pay for them.\nOnly that npub may list them: the caller must prove ``npub``.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "Required. The npub whose grants to list.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_list_peer_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "List peer grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Withdraw one peer's grant to see and fund a patron's account here. Free.\n\nThe patron may revoke any of their peers, and a peer may drop its own\ngrant. ``forget_credentials`` revokes every peer at once.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "Required. The patron's npub.",
+              "type": "string"
+            },
+            "peer_npub": {
+              "default": "",
+              "description": "Required. The peer to revoke.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_revoke_peer_grant",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Revoke peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Get DPYC onboarding instructions from the Oracle. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_how_to_join",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "How to join DPYC"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Get the current DPYC certification tax rate. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_get_tax_rate",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "DPYC tax rate"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Look up a DPYC community member by npub. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The Nostr public key (npub1...) of the member to look up.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_oracle_lookup_member",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Look up a DPYC member"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Describe the DPYC ecosystem via the Oracle. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_about",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "About DPYC"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Get active network advisories from the Oracle. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_network_advisory",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Network advisories"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Lightning wallets a newcomer can install to pay an invoice. Free.\n\nEach comes with its App Store, Google Play and web links, a one-line\ndescription, whether it holds the keys for you and whether it can buy\nbitcoin in the app; the network's pick first, the rest ranked by a\nlive web search when the Oracle has one.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_lightning_wallets",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Lightning wallets"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Check this operator's tax balance at the Authority.\n\nReturns the sats available for certifying patron credit purchases.\nWhen this balance reaches zero, patron top-ups cannot be certified\nand the operator must call purchase_credits on the Authority.\n\nThis is the operator's own funding \u2014 not a patron balance. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_check_authority_balance",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Authority balance"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Get the active pricing model for this operator. Free.\n\nIf no model exists, self-initializes a scaffold with all\nregistered tools at 0 sats.  No economic data from code.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_get_pricing_model",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Pricing model"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Set the active pricing model. RESTRICTED to operator.\n\nThe connection must prove the operator's npub.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "model_json": {
+              "description": "The complete pricing model as a JSON object; it\nreplaces the active model.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "model_json"
+          ],
+          "type": "object"
+        },
+        "name": "x_set_pricing_model",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Set pricing model"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Erase all pricing models and restore a viable default.\n\nDeletes every stored model, then self-initializes a fresh one\nfrom the tool registry \u2014 all tools at 0 sats with proper UUIDs.\nReturns the new model.\n\nRESTRICTED to operator \u2014 requires proof (nsec-signed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_reset_pricing_model",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Reset pricing model"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Ask a chosen Authority to adopt this operator (deferred courtship).\n\nRESTRICTED to the operator \u2014 the request must be signed with this\noperator's key. Resolves the Authority's MCP endpoint from the\ncommunity registry and delivers the request MCP-to-MCP on a\nconnection this operator signs. The Authority\nrecords it as pending; its owner approves on their own time. Poll\n``adoption_status`` for progress; the operator flips to ``ready``\nonce the Authority provisions it.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_npub": {
+              "description": "npub of the Authority to request adoption from.",
+              "type": "string"
+            },
+            "display_name": {
+              "default": "",
+              "description": "this operator's name for the community roster.",
+              "type": "string"
+            },
+            "note": {
+              "default": "",
+              "description": "optional message for the Authority owner.",
+              "type": "string"
+            },
+            "service_url": {
+              "default": "",
+              "description": "this operator's MCP endpoint (advertised to the Authority).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "authority_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_request_adoption",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request adoption"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Check this operator's adoption-request status at a chosen Authority.\n\nFree. Polls the Authority MCP-to-MCP for the status of this operator's\nrequest (pending / rejected / provisioned / closed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_npub": {
+              "description": "The npub of the Authority the request was sent to.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "authority_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_adoption_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Adoption status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Prepare this operator's database schema again, ignoring the breadcrumb.\n\nDiagnostic / recovery tool for when Neon keeps answering 4xx and the\noperator suspects a table or grant is missing. Every statement is\nidempotent, so a clean re-run is harmless; the breadcrumb is rewritten\nat the end. Returns one step per concern, with Neon's own error text\ninline for any that failed.\n\nRESTRICTED to operator \u2014 requires proof (nsec-signed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_restore_neon_schema",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Restore database schema"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Return canonical (tool_id, mcp_name, \u2026) for every tool the wheel exposes.\n\nThe authoritative source for any client (Studio, agents, FE)\nthat needs to know how this MCP identifies its tools.\nReconcile uses this output to UUID-join against the stored\npricing model \u2014 no name-based UUID derivation, no guessing.\n\nIncludes both ToolIdentity-seeded tools and any UUID recorded by\n``@paid_tool`` that is missing from the registry. The latter appear\nwith ``registered: false`` (and in the top-level ``unregistered``\narray) so Reconcile can flag deploy drift instead of silently\nreporting clean when a live tool was never seeded (#174).\n\nIf the operator renames a function or rebrands a slug, the\nmcp_name in this output changes but tool_id stays. That's the\nwhole point of the canonical-UUID design.\n\nAlso diffs the live FastMCP wire surface against the registry.\nTools exposed on the wire but absent from the registry appear in\n``unregistered`` so Reconcile can flag deploy drift instead of\nsilently under-reporting (issue #175).\n\nFree, no side effects.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_list_canonical_identities",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Tool identities"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Read an npub's public Nostr profile (NIP-01 kind-0 metadata).\n\nFree, no proof \u2014 the data is already public on relays. Returns the\nlatest metadata fields (name, display_name, about, picture, banner,\nnip05, website, lud16) or an empty profile if none is published.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "The Nostr public key (npub1...) whose profile to read.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_get_nostr_profile",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Nostr profile"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Publish a CLIENT-SIGNED kind-0 profile to relays for an npub.\n\nThe wheel never holds a patron nsec. The frontend signs the kind-0\nmetadata event with the patron's session key or a NIP-07 extension and\npasses the signed event (JSON) here; the wheel verifies the signature\nmatches the npub, then relays it to public relays. The signature is the\nauthorization \u2014 no proof token, no key custody. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "The patron's Nostr public key the event must be signed by.",
+              "type": "string"
+            },
+            "signed_event": {
+              "default": "",
+              "description": "A JSON-encoded, client-signed kind-0 event.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_publish_nostr_profile",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Publish Nostr profile"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Preview the effective cost of a tool call.\n\nShows the base cost and any constraint effects (discounts, free\ntrials, surge pricing). Free \u2014 no credits required.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "Optional patron npub; with it, the preview includes that\npatron's coupons and constraint effects. The connection must\nprove the npub; otherwise the public price is shown.",
+              "type": "string"
+            },
+            "tool_id": {
+              "description": "Either the tool's UUID (from the pricing model) or a\nbare capability string (e.g. ``\"deal_scenario\"``). FE\ncallers usually have the capability name; this resolves\nboth so the FE doesn't need to derive UUIDs locally.",
+              "type": "string"
+            },
+            "tool_kwargs": {
+              "default": "",
+              "description": "Optional JSON object with tool call parameters\nfor ad valorem / categorical-multiplier pricing preview\n(e.g. '{\"amount_sats\": 5000}' or\n'{\"difficulty\": \"sovereign\", \"mode\": \"live\"}').",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_price",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check price"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List all available constraint types and their parameter schemas.\n\nReturns the type, category, description, and parameter specs for\nevery constraint that can be used in a pricing pipeline.\nFree \u2014 no credits required.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_list_constraint_types",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Constraint types"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Create a new operator-owned discount coupon.\n\nThe coupon owns its binding: ``tool_ids`` names the tools it\ndiscounts, and re-pricing a tool never touches it. A coupon bound\nto no tool discounts nothing, however many patrons redeem it.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "discount_percent": {
+              "description": "Percentage off the base price (0-100).",
+              "type": "number"
+            },
+            "name": {
+              "description": "The catchy code patrons type to redeem\n(operator-scoped uniqueness).",
+              "type": "string"
+            },
+            "tool_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The tools this coupon discounts \u2014 tool ids or MCP\ntool names, or ``[\"*\"]`` for every tool priced above zero."
+            },
+            "total_uses": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Aggregate cap across all patrons (default None =\nunlimited)."
+            },
+            "uses_per_patron": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": 1,
+              "description": "How many tool calls one patron can claim the\ndiscount on (default 1; pass null/None for unlimited\nwithin the window)."
+            },
+            "valid_from": {
+              "description": "ISO-8601 datetime when the coupon becomes active.",
+              "type": "string"
+            },
+            "valid_until": {
+              "description": "ISO-8601 datetime when the coupon expires.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "discount_percent",
+            "valid_from",
+            "valid_until"
+          ],
+          "type": "object"
+        },
+        "name": "x_mint_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Mint coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List every coupon this operator has minted (newest first).\n\nEach row carries the current ``times_redeemed`` counter \u2014 the\nStudio renders a progress bar from this against ``total_uses``.\nRESTRICTED to operator \u2014 requires proof.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_list_coupons",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Coupons"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Patch a coupon's editable fields.\n\nPass only the fields you want to change.  To set a cap to\nunlimited (NULL in the schema), pass ``clear_uses_per_patron=true``\nor ``clear_total_uses=true``.  Renaming the code is allowed \u2014\nexisting patron redemption rows survive (they key on coupon id).\n``tool_ids`` replaces the coupon's binding \u2014 tool ids or MCP tool\nnames, ``[\"*\"]`` for every paid tool, ``[]`` to unbind it.\n\nRESTRICTED to operator \u2014 requires proof.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "clear_total_uses": {
+              "default": false,
+              "description": "True makes total redemptions unlimited.",
+              "type": "boolean"
+            },
+            "clear_uses_per_patron": {
+              "default": false,
+              "description": "True makes discounted calls per patron unlimited.",
+              "type": "boolean"
+            },
+            "coupon_id": {
+              "description": "The id of the coupon to change (from list_coupons).",
+              "type": "string"
+            },
+            "discount_percent": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new percentage off the base price (0-100)."
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new code for patrons to type."
+            },
+            "tool_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The tools the coupon discounts: tool ids or MCP tool names,\n[\"*\"] for every paid tool, [] to unbind it."
+            },
+            "total_uses": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new number of redemptions across all patrons."
+            },
+            "uses_per_patron": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new number of discounted calls per patron."
+            },
+            "valid_from": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new ISO-8601 datetime when the coupon becomes active."
+            },
+            "valid_until": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new ISO-8601 datetime when the coupon expires."
+            }
+          },
+          "required": [
+            "coupon_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_update_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Update coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Delete a coupon.  Cascades to all patron redemptions.\n\nAny chain step referencing the deleted coupon_id becomes a\nno-op (the constraint returns neutral on unknown ids) \u2014 the\nStudio surfaces orphan references as warnings.\n\nRESTRICTED to operator \u2014 requires proof.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "coupon_id": {
+              "description": "The id of the coupon to delete (from list_coupons).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "coupon_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_delete_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Delete coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Claim a coupon by its name (the code the operator shared).\n\nLooks up the operator's coupon by ``code``, validates the window\nand total cap, and records a per-patron redemption row.\nSubsequent paid tool calls on this MCP auto-apply the discount\nuntil ``uses_per_patron`` is exhausted.\n\nFree \u2014 no credits required.  Requires proof of ``npub``.\nIdempotent: redeeming the same code twice returns the existing\nredemption.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "description": "The coupon code the operator shared.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "x_redeem_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Redeem coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List the coupons this patron has redeemed on this operator.\n\nReturns both active and exhausted redemptions with a per-row\n``status`` (``active`` / ``window_closed`` / ``patron_limit`` /\n``total_limit``).  Free \u2014 requires proof of ``npub``.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_list_my_coupons",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "My coupons"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Remove a coupon from this patron's redemption list.\n\nThe discount stops applying and the coupon leaves the list. The\ncoupon itself still exists at the operator, and the patron can\nre-redeem the same code while the window allows, with the uses\nalready spent still counted.  Free \u2014 requires proof of ``npub``.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "coupon_id": {
+              "description": "The id of the redeemed coupon to remove (from\nlist_my_coupons).",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "coupon_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_forget_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Forget coupon"
+      }
+    ]
+  },
+  "all_on": {
+    "instructions": "Operator's own words.\n\n## Connecting\n\n- **Free tools and `tools/list`** need no sign-in: send any bearer this server did not issue, e.g. `Authorization: Bearer anonymous`. A request with no `Authorization` header gets 401, whose `WWW-Authenticate` names the OAuth metadata.\n- **Paid tools act as an npub**, and the connection must prove it, one of two ways:\n  - **Sign each request** with the npub's key (NIP-98): `Authorization: Nostr <base64 kind-27235 event>` with `u`, `method` and `payload` (body sha256) tags, or `Bearer nostr.<same>` for a client that sends only Bearer. No proof step.\n  - **Connect with OAuth** (a *holder* connection): register at `/register`, then `/authorize` with PKCE S256. It approves at once; there is no login page. With `Accept: application/json`, `/authorize` answers `{\"redirect_uri\": \u2026}` carrying the code instead of redirecting. Exchange the code at `/token`; that access token is the holder. Then call `x_request_npub_proof(patron_npub)`, wait for the human to reply to the DM, and call `x_receive_npub_proof(patron_npub, nonce)` once. Both refuse a connection that is not a holder.\n- After either, paid calls pass only `npub`. `x_check_proof_status(patron_npub)` and `x_held_identities` say what this connection proves.\n\n## Troubleshooting Tool Failures\n\nWhen a tool call fails, **read the error message** \u2014 it tells you what went wrong and what to do next. Common causes:\n\n- **proof is required** \u2192 Call `request_npub_proof` then `receive_npub_proof` to prove npub ownership. The proof lasts as long as the patron chose in their reply (2 hours by default, at most 90 days); `check_proof_status` says until when. Renew with a fresh request/receive cycle.\n- **Insufficient credit balance** \u2192 Call `purchase_credits` to top up.\n- **Operator credentials not delivered yet** \u2192 This is a lifecycle state, not an error. The operator needs to deliver API credentials via Secure Courier. Do NOT tell the patron to 'fix the deployment' or 'inject environment variables' \u2014 credential delivery is a Secure Courier flow, not a platform configuration issue.\n- **Service unavailable / persistence layer unreachable / only bootstrap tools** \u2192 The MCP is warming up after idle (serverless cold start). This is normal \u2014 retry in 10-15 seconds. Do NOT diagnose as an infrastructure outage or suggest the operator check their deployment. The second request almost always succeeds.\n- **Upstream API authentication failure** \u2192 Only if the error explicitly mentions token expiry or an upstream auth error.\n\n**IMPORTANT \u2014 Don't Pester Your Customer:** Do NOT ask the patron to re-authenticate, re-authorize, or re-do OAuth unless the error message specifically says the upstream token is expired or invalid. Token expiry is only one of many possible causes. Speculatively re-running OAuth or credential flows wastes the patron's time and is the opposite of what DPYC stands for.\n\n## Secure Courier \u2014 Human in the Loop\n\nAll Secure Courier flows (`request_credential_channel` / `receive_credentials`, `request_npub_proof` / `receive_npub_proof`) require a human to read a Nostr DM and reply manually. After calling a `request_*` tool, **STOP and wait** for the user to confirm they have replied. Do NOT poll, retry, or speculatively call `receive_*` \u2014 each receive call **destructively drains** all DMs from the relay. If you call it before the human replies, their message will be lost. One request, one wait, one receive.",
+    "registration_order": [
+      "x_check_balance",
+      "x_purchase_credits",
+      "x_check_payment",
+      "x_restore_credits",
+      "x_account_statement",
+      "x_account_statement_infographic",
+      "x_report_issue",
+      "x_service_status",
+      "x_held_identities",
+      "x_request_echo",
+      "x_get_operator_onboarding_status",
+      "x_get_patron_onboarding_status",
+      "x_session_status",
+      "x_request_credential_channel",
+      "x_receive_credentials",
+      "x_forget_credentials",
+      "x_request_patron_credentials",
+      "x_receive_patron_credentials",
+      "x_update_patron_credential",
+      "x_update_operator_credential",
+      "x_delete_patron_credential",
+      "x_delete_operator_credential",
+      "x_get_patron_credential_fields",
+      "x_get_my_properties",
+      "x_set_my_property",
+      "x_get_operator_properties",
+      "x_set_operator_property",
+      "x_begin_oauth",
+      "x_check_oauth_status",
+      "x_request_npub_proof",
+      "x_receive_npub_proof",
+      "x_check_proof_status",
+      "x_request_peer_grant",
+      "x_receive_peer_grant",
+      "x_list_peer_grants",
+      "x_revoke_peer_grant",
+      "x_oracle_how_to_join",
+      "x_oracle_get_tax_rate",
+      "x_oracle_lookup_member",
+      "x_oracle_about",
+      "x_oracle_network_advisory",
+      "x_oracle_lightning_wallets",
+      "x_check_authority_balance",
+      "x_get_pricing_model",
+      "x_set_pricing_model",
+      "x_reset_pricing_model",
+      "x_request_adoption",
+      "x_adoption_status",
+      "x_restore_neon_schema",
+      "x_list_canonical_identities",
+      "x_get_nostr_profile",
+      "x_publish_nostr_profile",
+      "x_check_price",
+      "x_list_constraint_types",
+      "x_mint_coupon",
+      "x_list_coupons",
+      "x_update_coupon",
+      "x_delete_coupon",
+      "x_redeem_coupon",
+      "x_list_my_coupons",
+      "x_forget_coupon",
+      "x_notarize_ledger",
+      "x_get_notarization_proof",
+      "x_list_notarizations"
+    ],
+    "registry_capabilities": [
+      "account_statement",
+      "account_statement_infographic",
+      "adoption_status",
+      "begin_oauth",
+      "check_authority_balance",
+      "check_balance",
+      "check_oauth_status",
+      "check_payment",
+      "check_price",
+      "check_proof_status",
+      "delete_coupon",
+      "delete_operator_credential",
+      "delete_patron_credential",
+      "forget_coupon",
+      "forget_credentials",
+      "get_my_properties",
+      "get_nostr_profile",
+      "get_notarization_proof",
+      "get_operator_onboarding_status",
+      "get_operator_properties",
+      "get_patron_credential_fields",
+      "get_patron_onboarding_status",
+      "get_pricing_model",
+      "held_identities",
+      "list_canonical_identities",
+      "list_constraint_types",
+      "list_coupons",
+      "list_my_coupons",
+      "list_notarizations",
+      "list_peer_grants",
+      "mint_coupon",
+      "notarize_ledger",
+      "oracle_about",
+      "oracle_get_tax_rate",
+      "oracle_how_to_join",
+      "oracle_lightning_wallets",
+      "oracle_lookup_member",
+      "oracle_network_advisory",
+      "publish_nostr_profile",
+      "purchase_credits",
+      "receive_credentials",
+      "receive_npub_proof",
+      "receive_patron_credentials",
+      "receive_peer_grant",
+      "redeem_coupon",
+      "report_issue",
+      "request_adoption",
+      "request_credential_channel",
+      "request_echo",
+      "request_npub_proof",
+      "request_patron_credentials",
+      "request_peer_grant",
+      "reset_pricing_model",
+      "restore_credits",
+      "restore_neon_schema",
+      "revoke_peer_grant",
+      "service_status",
+      "session_status",
+      "set_my_property",
+      "set_operator_property",
+      "set_pricing_model",
+      "update_coupon",
+      "update_operator_credential",
+      "update_patron_credential"
+    ],
+    "returned_decorator_prefixes_slug": true,
+    "tools": [
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check a patron's credit balance at this operator.\n\nThis is the patron's spending balance \u2014 credits purchased via\nLightning for tool calls at this operator. For the operator's\nown balance at the Authority (needed to certify patron purchases),\nuse authority_check_balance instead.\n\nFree \u2014 no credits required. Proof of npub ownership is required\nto prevent anyone-with-the-registry from enumerating balances; a peer\nthe patron approved (``request_peer_grant``) may check it too.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The Nostr public key (npub1...) whose balance to check.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_balance",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check balance"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Buy credits via Bitcoin Lightning.\n\nCreates a Lightning invoice. Pay it with any Lightning wallet,\nthen call check_payment to confirm. Proof of npub ownership is\nrequired so credits land in the correct ledger; a peer the patron\napproved (``request_peer_grant``) may buy credits for them.\n\nFree \u2014 no credits required to call.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "amount_sats": {
+              "default": 1000,
+              "description": "Satoshis to purchase (default 1000).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) the credits will fund.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_purchase_credits",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Buy credits"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Check the payment status of a Lightning invoice.\n\nCall after paying the invoice from purchase_credits. While the\ninvoice is unpaid, the result carries its checkout_link and\nlightning_invoice again, so the patron can pay it from another device.\nFree \u2014 no credits required. Proof of npub ownership is required\nto prevent credit-grant front-running by an observer of the\ninvoice ID.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "invoice_id": {
+              "description": "The invoice ID returned by purchase_credits.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) that purchased the invoice.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "invoice_id",
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_payment",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check payment"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Credit a patron's ledger from a BTCPay-settled invoice.\n\n**RESTRICTED to the operator** \u2014 the operator owns the books and is\nthe only party who can issue a manual credit grant. Patrons who\nbelieve they paid but never got credits must escalate to the\noperator's support, who then invokes this tool on their behalf.\n\nUse cases: cold-start vault races during check_payment, credential\ndelivery hiccups, patrons closing Top-Off sheets before settle,\nany infrastructure incident that left an invoice settled at BTCPay\nbut uncredited on the operator's ledger.\n\nIdempotent \u2014 if the invoice is already credited (in the patron's\n``credited_invoices``), returns success with credits_granted=0.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "invoice_id": {
+              "description": "The BTCPay invoice ID to verify and credit.",
+              "type": "string"
+            },
+            "patron_npub": {
+              "description": "The patron's npub whose ledger receives the grant.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "invoice_id",
+            "patron_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_restore_credits",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Restore credits"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Generate a patron's account statement at this operator.\n\nReturns the patron's purchase history, active credit tranches,\nper-tool usage breakdown, and recent daily usage logs. This is\nthe patron's spending account \u2014 not the operator's Authority\ntax balance.\n\nFree \u2014 no credits consumed. Proof of npub ownership is required\nto prevent statement-scraping of arbitrary patrons; a peer the patron\napproved (``request_peer_grant``) may read it too.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "default": 30,
+              "description": "Number of days of daily usage history to include (default 30).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_account_statement",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Account statement"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Generate a visual SVG infographic of your account statement.\n\nReturns the same data as account_statement, rendered as a dark-themed\nSVG graphic with balance hero, metrics cards, health gauge, tranche\ntable, and tool usage breakdown. Costs 1 api_sat per call. Proof is\nverified by ``debit_or_deny`` before any cost is incurred.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "default": 30,
+              "description": "Number of days of daily usage history to include (default 30).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) whose statement to render.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_account_statement_infographic",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Account statement infographic"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "File a field report about this service as a GitHub issue on the operator's repo.\n\nFound a tool's metadata or response wrong or confusing? Report it where the tool\nlives. The **author of record is your npub** \u2014 no npub / no proof, no issue \u2014 and it\nis stamped into the issue so the report is attributed to you, not the operator. Costs\na small fee (a free write to an issue tracker would be abused). The report is PUBLIC\nand goes to the maintainers' normal triage; nothing is verified here.\n\nReturns the filed issue's repo, number, and url. If this operator has not enabled\nfield reports, returns an \"issue reporting not configured\" situation and you are not\ncharged.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "description": "The details \u2014 which tool, what was wrong, what you expected.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "Your Nostr public key (npub1...); the report's author of record.",
+              "type": "string"
+            },
+            "title": {
+              "description": "One-line summary of the problem.",
+              "type": "string"
+            },
+            "tool_name": {
+              "default": "",
+              "description": "Optional: the specific tool the report is about\n(e.g. \"schwab_get_option_chain\").",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "title",
+            "body"
+          ],
+          "type": "object"
+        },
+        "name": "x_report_issue",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Report an issue"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check the health and configuration of this service. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_service_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Service status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List the npubs this connection holds, with when each proof expires. Free.\n\nA connection that authenticates with a holder bearer keeps every npub\nproven through it; a paid call then needs only `npub`. Nothing secret\nis returned.\n\n``peer_of`` lists the patrons who let one of those npubs see their\naccount and pay for them (``request_peer_grant``).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_held_identities",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Held identities"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Echo what the client sent with this request. Free.\n\nReports the URL path and query, the headers, the cookies and the MCP\nrequest ``_meta``. Values are SHA-256 fingerprints, so nothing a client\nsends is repeated back; equal fingerprints mean equal values. Call it\nfrom two conversations and compare: a value that stays the same within\none and changes between them identifies the conversation.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_request_echo",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request echo"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Report this operator's configuration readiness.\n\nShows which operator settings are configured, which are missing,\nand how to deliver each missing value. For patron-level credential\nstatus, use get_patron_onboarding_status instead. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_get_operator_onboarding_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Operator onboarding status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Report a patron's credential readiness for this operator.\n\nFor set-once services (eXcalibur, TheBrain), shows which patron\nsecrets are configured and which are missing. For dynamic/OAuth2\nservices (Schwab), reports that no patron credentials are needed.\nFree. Proof of npub ownership is required because credential\npresence is sensitive information about the patron's setup.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "patron_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_patron_onboarding_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Patron onboarding status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check operator readiness. Returns the operator lifecycle\nstate and clear guidance on what to do next. Free.\n\nLifecycle states:\n- ready: Vault AND pricing model verified on this call. Proceed with\n  tool calls \u2014 this is the answer the moment the vault is up.\n- warming_up: Persistence could not be reached on this call (a\n  transient failure, seen, not assumed). Retry; the next call\n  completes the bootstrap. Never reported on a clock.\n- misconfigured: Persistence rejected a query with a permanent SQL\n  error (permission denied, missing relation). Paid tools will fail\n  until the operator repairs the database \u2014 retrying does not help.\n- quota_exceeded: The persistence provider (Neon) answered HTTP 402 \u2014\n  the operator's database has exhausted its compute/storage quota, so\n  the books are locked for billing. Paid tools fail; retrying does NOT\n  help. The operator's Authority must restore capacity (upgrade the\n  plan or wait for the quota reset). Free tools remain available.\n- not_registered: Operator has no Authority relationship yet. Call request_adoption first.\n- no_identity: Operator nsec is not configured. Deployment issue.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Optional. If supplied and the connection proves\nit, the response includes an ``upstream_oauth`` block with\nthe patron's stored OAuth token expiry (runtime-derived from\nvault state) so a client can refresh proactively rather than\nreactively after a stale-token failure. Without that proof\nthe block is left out and the rest of the answer is the same:\nwhich upstream accounts a patron linked is theirs to see.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_session_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Session status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Open a Secure Courier channel for credential delivery.\n\nThis is the CREDENTIAL-DELIVERY flow \u2014 use it to hand over a service\nsecret (API keys, tokens). To merely prove you control an npub (the\nusual answer to a ``proof_required`` error), use ``request_npub_proof``\ninstead. Note: dynamic/OAuth2 services (e.g. Schwab) need NO couriered\nsecret \u2014 check ``service_status`` first.\n\nSends a welcome DM with a credential template. The recipient\nmust read the DM in their Nostr client, fill in the fields,\nand reply manually. **This is a human-in-the-loop flow.**\n\nAfter calling this tool, STOP and tell the user what to do.\nWait for the user to confirm they have replied before calling\n``receive_credentials``. Do NOT poll or retry \u2014 each\n``receive_credentials`` call destructively drains the relay\nmailbox.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "sender_npub": {
+              "default": "",
+              "description": "Required. The npub to send the template to.",
+              "type": "string"
+            },
+            "service": {
+              "default": "",
+              "description": "Required. The credential service name (e.g.,\nfrom get_operator_onboarding_status or get_patron_onboarding_status).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_credential_channel",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Open credential channel"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Pick up credentials from the Secure Courier.\n\nCompletes the CREDENTIAL-DELIVERY flow (the ownership-proof\ncounterpart is ``receive_npub_proof``).\n\n**Call this only after the user confirms they have replied.**\nDeterministic, one-shot retrieval: name the response you want with\n``(sender_npub, service, nonce)`` and the tool drains ONLY the\nrendezvous relay that channel was pinned to. Every popped DM with the\nwrong session phrase is deleted and its sender is NACK'd; the first DM\nwith the matching phrase is accepted (ACK'd) and the scan stops. If\nnone match, the queue is drained and a ``courier_not_found`` result is\nreturned. Do NOT poll, loop, or retry.\n\nOn success, the payment processor client is reinitialized from the\nnew credentials \u2014 no server restart needed.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "Required. The session phrase request_credential_channel\nreturned (and the welcome DM shows); it names the reply to\ncollect.",
+              "type": "string"
+            },
+            "sender_npub": {
+              "default": "",
+              "description": "Required. The npub that sent the credentials.",
+              "type": "string"
+            },
+            "service": {
+              "default": "",
+              "description": "Required. The credential service name (must match\nthe service used in request_credential_channel).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_credentials",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive credentials"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Delete vaulted credentials for a specific service and npub.\n\nFor operator credentials, pass the operator's own npub. For patron\ncredentials, pass the patron's npub. Always requires proof of\nnpub ownership \u2014 a deletion is as destructive as a write.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The Nostr public key (npub1...) whose credentials to forget.",
+              "type": "string"
+            },
+            "service": {
+              "description": "The credential service to forget.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "service",
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_forget_credentials",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Forget credentials"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Open a Secure Courier channel for patron credential delivery.\n\nSends a welcome DM with a credential template to the patron.\nFree.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "sender_npub": {
+              "default": "",
+              "description": "The patron's Nostr public key (npub1...); the\nwelcome DM goes to this npub.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_patron_credentials",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request patron credentials"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Pick up patron credentials from the Secure Courier.\n\nDeterministic, one-shot retrieval: name the response with\n``(sender_npub, nonce)`` and the tool drains ONLY the pinned\nrendezvous relay for that channel, stopping at the matching DM.\nDo NOT poll or retry.\nFree.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "The session phrase from the welcome DM; it names\nthe reply to collect.",
+              "type": "string"
+            },
+            "sender_npub": {
+              "default": "",
+              "description": "The patron's Nostr public key (npub1...) that sent\nthe credential reply.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_patron_credentials",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive patron credentials"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Add or update a single patron credential field.\n\nMerges into existing stored credentials without affecting\nother fields. Useful for setting an account identifier\nafter OAuth, changing a default brain, etc. Free. Proof of\nnpub ownership is required \u2014 this is a write to the patron's\nsensitive credential vault.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The credential field name to set.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            },
+            "value": {
+              "description": "The value to store.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "field",
+            "value"
+          ],
+          "type": "object"
+        },
+        "name": "x_update_patron_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Update patron credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Add or update a single operator secret field.\n\nMerges into the operator's stored credentials without touching the\nothers \u2014 the field-level counterpart to re-delivering the whole\nbundle over Secure Courier. Use it to rotate one secret (a reissued\n``btcpay_api_key``, say) without restating the six you did not\nchange, where any field omitted from a courier reply is destroyed.\n\nThe value is never echoed back. RESTRICTED to the operator \u2014\nthe connection must prove the operator's npub.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The operator credential field to set. Must be declared\nin the operator's credential template.",
+              "type": "string"
+            },
+            "value": {
+              "description": "The value to store.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "field",
+            "value"
+          ],
+          "type": "object"
+        },
+        "name": "x_update_operator_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Update operator credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Remove a single patron credential field.\n\nDeletes one field from stored credentials without affecting\nother fields. Free. Proof of npub ownership is required \u2014\nthis is a write to the patron's sensitive credential vault.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The credential field name to remove.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "field"
+          ],
+          "type": "object"
+        },
+        "name": "x_delete_patron_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Delete patron credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Remove a single operator secret field.\n\nDeletes one key from the operator's encrypted credential blob without\ntouching the others \u2014 the field-level counterpart to\n``forget_credentials``, which wipes the whole row. Use it to retire a\nleftover after an SDK cutover (a Prefect key after Modal, or a stored\nbut untemplated orphan like ``anthropic_api_key``) without taking the\noperator down for a full re-delivery.\n\nStored-but-untemplated fields are first-class: the delete is keyed on\nwhat is vaulted, not on what the current template declares. Idempotent\n\u2014 already-absent fields report ``removed: false`` without rewriting\nthe vault. RESTRICTED to the operator \u2014 the connection must\nprove the operator's npub.\nA deletion is as destructive as a write.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "The operator credential field to remove (templated or not).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "field"
+          ],
+          "type": "object"
+        },
+        "name": "x_delete_operator_credential",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Delete operator credential"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List stored patron credential field names (not values).\n\nReturns the names of fields stored for a patron, plus each\nfield's ``delivered_at`` ISO-8601 timestamp when known (null\nfor secrets vaulted before timestamps were recorded). Values\nare never exposed \u2014 use this to verify which fields are\nconfigured and how old each one is. Free. Proof of npub\nownership is required: the list of configured fields is itself\nsensitive (reveals which integrations a patron has set up).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_patron_credential_fields",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Patron credential fields"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "What you may tune here, and what you set. Free; proof of npub required.\n\nEach property carries its kind, label, default and whether it follows\nyour account (kept here, on every device) or this device (kept in the\nbrowser, so no value is returned for it).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_my_properties",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "My properties"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Set one of your own properties; an empty value returns it to its default.\n\nFree; proof of npub required. Only properties that follow your account\nare kept here.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "The property, as get_my_properties lists it.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            },
+            "value": {
+              "default": "",
+              "description": "Its new value, as text (a list as JSON); empty for the default.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "name"
+          ],
+          "type": "object"
+        },
+        "name": "x_set_my_property",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Set my property"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "What the operator may tune \u2014 e.g. which LLM model each use runs on \u2014\nand what each is set to. Free; anyone may read them.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_get_operator_properties",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Operator properties"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Set one operator property; an empty value returns it to its default.\n\nRESTRICTED to the operator: the connection must prove the operator's\nnpub. Takes effect on the next call here, and within a minute on\nevery other instance.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "The property, as get_operator_properties lists it.",
+              "type": "string"
+            },
+            "value": {
+              "default": "",
+              "description": "Its new value, as text (a list as JSON); empty for the default.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "name": "x_set_operator_property",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Set operator property"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Start the OAuth2 authorization flow.\n\nReturns an authorization URL. Open it in a browser to log in\nand authorize. Then call ``check_oauth_status`` with the\nsame npub to complete. Free. Proof of npub ownership is\nrequired so an observer cannot DOS your account by\ninitiating OAuth flows in your name.\n\nDo NOT call this pre-emptively. If a session may still be valid,\nattempt the live tool call first and only begin OAuth when it\nfails with ``upstream_auth_refresh_needed``. A 'pending'\n``check_oauth_status`` is not evidence that an existing session\nhas lapsed.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "Your DPYC patron npub (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_begin_oauth",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Begin sign-in"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Check whether the OAuth2 authorization flow has completed.\n\nCall after opening the authorization URL from ``begin_oauth``\nand completing the login in your browser. Free. Proof of npub\nownership is required: OAuth status exposes which upstream\nservices a patron has connected.\n\nA 'pending' result here does NOT prove an existing session has\nlapsed \u2014 it only reports this authorization attempt. To find out\nwhether a session still works, attempt the live call; fall back\nto ``begin_oauth`` only on an explicit\n``upstream_auth_refresh_needed`` error.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The same Nostr public key (npub1...) used in begin_oauth.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_oauth_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check sign-in status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Request npub ownership proof from a patron via Nostr DM.\n\nThis is the npub-OWNERSHIP-PROOF flow \u2014 use it when a call returns\n``proof_required``. It proves the caller controls an npub; it does\nNOT deliver any service secret. To hand an operator its API keys or\nOAuth secrets, use ``request_credential_channel`` instead.\n\nSends a challenge DM that the patron must sign and reply to\nusing their Nostr client. **This is a human-in-the-loop flow.**\n\nAfter calling this tool, STOP and tell the user to check their\nNostr client and reply to the challenge. Wait for the user to\nconfirm they have replied before calling ``receive_npub_proof``.\nDo NOT poll or retry \u2014 each ``receive_npub_proof`` call\ndestructively drains the relay mailbox.\n\n**Returns** a ``nonce`` \u2014 the one-time challenge phrase shown in the\nDM. Pass it to ``receive_npub_proof`` to collect the reply. It names\nthe reply; on its own it authorizes nothing.\n\n**Lifecycle:** ``receive_npub_proof`` puts the npub into this\nconnection's wallet until the duration the patron named in their\nreply. When it expires, call ``request_npub_proof`` again for a fresh\nchallenge, then wait for the user, then call ``receive_npub_proof``.\n\nFree.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron's npub to request proof from.",
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "description": "Optional. A human-readable purpose for the request\n(\"I'm working on your request XYZ and need the Operator to do\nABC for you\"). Signed into the provenance attestation and shown\nin the DM, so the recipient sees *why* they are being asked \u2014\nespecially useful when the signer is unknown to them.",
+              "type": "string"
+            },
+            "verify_at": {
+              "default": "",
+              "description": "Optional. A free-form statement of WHERE you (the\ninitiating agent) already showed this proof's one-time code to\nthe user \u2014 a URL, or \"your Claude.ai conversation\", \"the Grok\nsession\". The OAuth 2.0 Device Grant ``verification_uri``,\ngeneralized: the user approves only if the code in the DM matches\nthe one you displayed there, so an unsolicited request they've\nnever seen is refused. Signed into the attestation.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_npub_proof",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request npub proof"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Receive npub ownership confirmation from a patron.\n\nCompletes the npub-OWNERSHIP-PROOF flow (the credential-delivery\ncounterpart is ``receive_credentials``). Call it on an OAuth (holder)\nconnection: the proven npub goes into that connection's wallet, and\nevery later call on it names only the npub.\n\n**Call this only after the user confirms they have replied.**\nDeterministic, one-shot retrieval: name the response with\n``(patron_npub, nonce)`` \u2014 the ``nonce`` being the value returned by\n``request_npub_proof``. The tool drains ONLY the pinned rendezvous\nrelay that challenge was published on, stopping at the DM whose\nphrase matches. Mismatched DMs are deleted and NACK'd (without\nrevealing the expected phrase). If called before the user replies,\ntheir message will never be found. Do NOT poll, loop, or retry.\n\nThe signed DM itself proves npub ownership (the patron's nsec signed\nit). Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "Required. The phrase ``request_npub_proof`` returned.",
+              "type": "string"
+            },
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron's npub to receive proof from.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_npub_proof",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive npub proof"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Check whether this connection proves an npub, and until when.\n\nMirrors ``check_oauth_status`` for the npub-proof flow: a calling\nagent can ask \"will my next paid call be accepted?\" before burning\ncredits on a guaranteed failure. A request signed by the npub's key\nalways proves it; a holder connection proves it while the grant its\nwallet holds is unexpired and unrevoked.\n\nFree, no side effects \u2014 touches no relay.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron's npub (npub1...).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_check_proof_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check proof status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Start a peer grant (sponsorship): a peer sees a patron's account and pays for them.\n\nEither party starts it. The caller proves one of the two npubs and the\nother gets an approval DM: a peer offers to sponsor the patron, or the\npatron asks the peer to sponsor them. Once approved, the peer may call\n``check_balance``, ``account_statement``, ``purchase_credits`` and\n``check_payment`` for the patron \u2014 never spend their balance.\n\n**Human-in-the-loop:** after calling this, STOP and wait for the user\nto confirm the other party replied, then call ``receive_peer_grant`` once.\n\nFree.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose account the peer would see.",
+              "type": "string"
+            },
+            "peer_npub": {
+              "default": "",
+              "description": "Required. The peer (sponsor). This connection proves one of the two.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_request_peer_grant",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Collect the other party's approval and record the peer grant.\n\n**Call this only after the user confirms the other party replied.** It\ndrains only the pinned relay, once. The caller proves the same npub it\nproved for ``request_peer_grant``. The grant lasts as long as the\napprover chose in their reply (30 days by default, at most 90). Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "nonce": {
+              "default": "",
+              "description": "Required. The phrase ``request_peer_grant`` returned.",
+              "type": "string"
+            },
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose account the peer would see.",
+              "type": "string"
+            },
+            "peer_npub": {
+              "default": "",
+              "description": "Required. The peer (sponsor).",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_receive_peer_grant",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Receive peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List an npub's peer grants here, both ways. Free.\n\n``peers``: the npubs it lets see its account and pay for it.\n``patrons``: the accounts that let it see theirs and pay for them.\nOnly that npub may list them: the caller must prove ``npub``.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "Required. The npub whose grants to list.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_list_peer_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "List peer grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Withdraw one peer's grant to see and fund a patron's account here. Free.\n\nThe patron may revoke any of their peers, and a peer may drop its own\ngrant. ``forget_credentials`` revokes every peer at once.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "Required. The patron's npub.",
+              "type": "string"
+            },
+            "peer_npub": {
+              "default": "",
+              "description": "Required. The peer to revoke.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_revoke_peer_grant",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Revoke peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Get DPYC onboarding instructions from the Oracle. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_how_to_join",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "How to join DPYC"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Get the current DPYC certification tax rate. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_get_tax_rate",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "DPYC tax rate"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Look up a DPYC community member by npub. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The Nostr public key (npub1...) of the member to look up.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_oracle_lookup_member",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Look up a DPYC member"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Describe the DPYC ecosystem via the Oracle. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_about",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "About DPYC"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Get active network advisories from the Oracle. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_network_advisory",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Network advisories"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Lightning wallets a newcomer can install to pay an invoice. Free.\n\nEach comes with its App Store, Google Play and web links, a one-line\ndescription, whether it holds the keys for you and whether it can buy\nbitcoin in the app; the network's pick first, the rest ranked by a\nlive web search when the Oracle has one.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_oracle_lightning_wallets",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Lightning wallets"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Check this operator's tax balance at the Authority.\n\nReturns the sats available for certifying patron credit purchases.\nWhen this balance reaches zero, patron top-ups cannot be certified\nand the operator must call purchase_credits on the Authority.\n\nThis is the operator's own funding \u2014 not a patron balance. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_check_authority_balance",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Authority balance"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Get the active pricing model for this operator. Free.\n\nIf no model exists, self-initializes a scaffold with all\nregistered tools at 0 sats.  No economic data from code.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_get_pricing_model",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Pricing model"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Set the active pricing model. RESTRICTED to operator.\n\nThe connection must prove the operator's npub.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "model_json": {
+              "description": "The complete pricing model as a JSON object; it\nreplaces the active model.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "model_json"
+          ],
+          "type": "object"
+        },
+        "name": "x_set_pricing_model",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Set pricing model"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Erase all pricing models and restore a viable default.\n\nDeletes every stored model, then self-initializes a fresh one\nfrom the tool registry \u2014 all tools at 0 sats with proper UUIDs.\nReturns the new model.\n\nRESTRICTED to operator \u2014 requires proof (nsec-signed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_reset_pricing_model",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Reset pricing model"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Ask a chosen Authority to adopt this operator (deferred courtship).\n\nRESTRICTED to the operator \u2014 the request must be signed with this\noperator's key. Resolves the Authority's MCP endpoint from the\ncommunity registry and delivers the request MCP-to-MCP on a\nconnection this operator signs. The Authority\nrecords it as pending; its owner approves on their own time. Poll\n``adoption_status`` for progress; the operator flips to ``ready``\nonce the Authority provisions it.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_npub": {
+              "description": "npub of the Authority to request adoption from.",
+              "type": "string"
+            },
+            "display_name": {
+              "default": "",
+              "description": "this operator's name for the community roster.",
+              "type": "string"
+            },
+            "note": {
+              "default": "",
+              "description": "optional message for the Authority owner.",
+              "type": "string"
+            },
+            "service_url": {
+              "default": "",
+              "description": "this operator's MCP endpoint (advertised to the Authority).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "authority_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_request_adoption",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Request adoption"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Check this operator's adoption-request status at a chosen Authority.\n\nFree. Polls the Authority MCP-to-MCP for the status of this operator's\nrequest (pending / rejected / provisioned / closed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "authority_npub": {
+              "description": "The npub of the Authority the request was sent to.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "authority_npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_adoption_status",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Adoption status"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Prepare this operator's database schema again, ignoring the breadcrumb.\n\nDiagnostic / recovery tool for when Neon keeps answering 4xx and the\noperator suspects a table or grant is missing. Every statement is\nidempotent, so a clean re-run is harmless; the breadcrumb is rewritten\nat the end. Returns one step per concern, with Neon's own error text\ninline for any that failed.\n\nRESTRICTED to operator \u2014 requires proof (nsec-signed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_restore_neon_schema",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Restore database schema"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Return canonical (tool_id, mcp_name, \u2026) for every tool the wheel exposes.\n\nThe authoritative source for any client (Studio, agents, FE)\nthat needs to know how this MCP identifies its tools.\nReconcile uses this output to UUID-join against the stored\npricing model \u2014 no name-based UUID derivation, no guessing.\n\nIncludes both ToolIdentity-seeded tools and any UUID recorded by\n``@paid_tool`` that is missing from the registry. The latter appear\nwith ``registered: false`` (and in the top-level ``unregistered``\narray) so Reconcile can flag deploy drift instead of silently\nreporting clean when a live tool was never seeded (#174).\n\nIf the operator renames a function or rebrands a slug, the\nmcp_name in this output changes but tool_id stays. That's the\nwhole point of the canonical-UUID design.\n\nAlso diffs the live FastMCP wire surface against the registry.\nTools exposed on the wire but absent from the registry appear in\n``unregistered`` so Reconcile can flag deploy drift instead of\nsilently under-reporting (issue #175).\n\nFree, no side effects.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_list_canonical_identities",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Tool identities"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": true
+        },
+        "description": "Read an npub's public Nostr profile (NIP-01 kind-0 metadata).\n\nFree, no proof \u2014 the data is already public on relays. Returns the\nlatest metadata fields (name, display_name, about, picture, banner,\nnip05, website, lud16) or an empty profile if none is published.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "The Nostr public key (npub1...) whose profile to read.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_get_nostr_profile",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Nostr profile"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Publish a CLIENT-SIGNED kind-0 profile to relays for an npub.\n\nThe wheel never holds a patron nsec. The frontend signs the kind-0\nmetadata event with the patron's session key or a NIP-07 extension and\npasses the signed event (JSON) here; the wheel verifies the signature\nmatches the npub, then relays it to public relays. The signature is the\nauthorization \u2014 no proof token, no key custody. Free.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "The patron's Nostr public key the event must be signed by.",
+              "type": "string"
+            },
+            "signed_event": {
+              "default": "",
+              "description": "A JSON-encoded, client-signed kind-0 event.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_publish_nostr_profile",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Publish Nostr profile"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Preview the effective cost of a tool call.\n\nShows the base cost and any constraint effects (discounts, free\ntrials, surge pricing). Free \u2014 no credits required.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "default": "",
+              "description": "Optional patron npub; with it, the preview includes that\npatron's coupons and constraint effects. The connection must\nprove the npub; otherwise the public price is shown.",
+              "type": "string"
+            },
+            "tool_id": {
+              "description": "Either the tool's UUID (from the pricing model) or a\nbare capability string (e.g. ``\"deal_scenario\"``). FE\ncallers usually have the capability name; this resolves\nboth so the FE doesn't need to derive UUIDs locally.",
+              "type": "string"
+            },
+            "tool_kwargs": {
+              "default": "",
+              "description": "Optional JSON object with tool call parameters\nfor ad valorem / categorical-multiplier pricing preview\n(e.g. '{\"amount_sats\": 5000}' or\n'{\"difficulty\": \"sovereign\", \"mode\": \"live\"}').",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_check_price",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Check price"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List all available constraint types and their parameter schemas.\n\nReturns the type, category, description, and parameter specs for\nevery constraint that can be used in a pricing pipeline.\nFree \u2014 no credits required.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_list_constraint_types",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Constraint types"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Create a new operator-owned discount coupon.\n\nThe coupon owns its binding: ``tool_ids`` names the tools it\ndiscounts, and re-pricing a tool never touches it. A coupon bound\nto no tool discounts nothing, however many patrons redeem it.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "discount_percent": {
+              "description": "Percentage off the base price (0-100).",
+              "type": "number"
+            },
+            "name": {
+              "description": "The catchy code patrons type to redeem\n(operator-scoped uniqueness).",
+              "type": "string"
+            },
+            "tool_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The tools this coupon discounts \u2014 tool ids or MCP\ntool names, or ``[\"*\"]`` for every tool priced above zero."
+            },
+            "total_uses": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Aggregate cap across all patrons (default None =\nunlimited)."
+            },
+            "uses_per_patron": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": 1,
+              "description": "How many tool calls one patron can claim the\ndiscount on (default 1; pass null/None for unlimited\nwithin the window)."
+            },
+            "valid_from": {
+              "description": "ISO-8601 datetime when the coupon becomes active.",
+              "type": "string"
+            },
+            "valid_until": {
+              "description": "ISO-8601 datetime when the coupon expires.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "discount_percent",
+            "valid_from",
+            "valid_until"
+          ],
+          "type": "object"
+        },
+        "name": "x_mint_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Mint coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List every coupon this operator has minted (newest first).\n\nEach row carries the current ``times_redeemed`` counter \u2014 the\nStudio renders a progress bar from this against ``total_uses``.\nRESTRICTED to operator \u2014 requires proof.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_list_coupons",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Coupons"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Patch a coupon's editable fields.\n\nPass only the fields you want to change.  To set a cap to\nunlimited (NULL in the schema), pass ``clear_uses_per_patron=true``\nor ``clear_total_uses=true``.  Renaming the code is allowed \u2014\nexisting patron redemption rows survive (they key on coupon id).\n``tool_ids`` replaces the coupon's binding \u2014 tool ids or MCP tool\nnames, ``[\"*\"]`` for every paid tool, ``[]`` to unbind it.\n\nRESTRICTED to operator \u2014 requires proof.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "clear_total_uses": {
+              "default": false,
+              "description": "True makes total redemptions unlimited.",
+              "type": "boolean"
+            },
+            "clear_uses_per_patron": {
+              "default": false,
+              "description": "True makes discounted calls per patron unlimited.",
+              "type": "boolean"
+            },
+            "coupon_id": {
+              "description": "The id of the coupon to change (from list_coupons).",
+              "type": "string"
+            },
+            "discount_percent": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new percentage off the base price (0-100)."
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new code for patrons to type."
+            },
+            "tool_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The tools the coupon discounts: tool ids or MCP tool names,\n[\"*\"] for every paid tool, [] to unbind it."
+            },
+            "total_uses": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new number of redemptions across all patrons."
+            },
+            "uses_per_patron": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new number of discounted calls per patron."
+            },
+            "valid_from": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new ISO-8601 datetime when the coupon becomes active."
+            },
+            "valid_until": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A new ISO-8601 datetime when the coupon expires."
+            }
+          },
+          "required": [
+            "coupon_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_update_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Update coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Delete a coupon.  Cascades to all patron redemptions.\n\nAny chain step referencing the deleted coupon_id becomes a\nno-op (the constraint returns neutral on unknown ids) \u2014 the\nStudio surfaces orphan references as warnings.\n\nRESTRICTED to operator \u2014 requires proof.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "coupon_id": {
+              "description": "The id of the coupon to delete (from list_coupons).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "coupon_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_delete_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Delete coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Claim a coupon by its name (the code the operator shared).\n\nLooks up the operator's coupon by ``code``, validates the window\nand total cap, and records a per-patron redemption row.\nSubsequent paid tool calls on this MCP auto-apply the discount\nuntil ``uses_per_patron`` is exhausted.\n\nFree \u2014 no credits required.  Requires proof of ``npub``.\nIdempotent: redeeming the same code twice returns the existing\nredemption.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "description": "The coupon code the operator shared.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "x_redeem_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Redeem coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List the coupons this patron has redeemed on this operator.\n\nReturns both active and exhausted redemptions with a per-row\n``status`` (``active`` / ``window_closed`` / ``patron_limit`` /\n``total_limit``).  Free \u2014 requires proof of ``npub``.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_list_my_coupons",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "My coupons"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Remove a coupon from this patron's redemption list.\n\nThe discount stops applying and the coupon leaves the list. The\ncoupon itself still exists at the operator, and the patron can\nre-redeem the same code while the window allows, with the uses\nalready spent still counted.  Free \u2014 requires proof of ``npub``.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "coupon_id": {
+              "description": "The id of the redeemed coupon to remove (from\nlist_my_coupons).",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub",
+            "coupon_id"
+          ],
+          "type": "object"
+        },
+        "name": "x_forget_coupon",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Forget coupon"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Build a Merkle tree of all patron balances and submit the root\nto Bitcoin via OpenTimestamps.\n\nOperator-only background task. Bitcoin confirmation takes 1-6 hours.\nFree \u2014 no credits required.\n\nRESTRICTED to operator \u2014 requires proof (nsec-signed).",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "x_notarize_ledger",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Notarize ledger"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "Generate a Merkle inclusion proof that a patron's balance was\nincluded in a Bitcoin-notarized snapshot.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "notarization_id": {
+              "description": "The notarization record ID.",
+              "type": "string"
+            },
+            "npub": {
+              "description": "The patron's Nostr public key (npub1...). The\nconnection must prove it: whether an npub is in a\nsnapshot says whether it is a patron here.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "notarization_id",
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_get_notarization_proof",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Notarization proof"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List recent Bitcoin notarization records.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "default": 20,
+              "description": "Maximum records to return (default 20).",
+              "type": "integer"
+            },
+            "status": {
+              "default": "",
+              "description": "Optional filter (e.g., 'submitted', 'confirmed').",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_list_notarizations",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Notarizations"
+      }
+    ]
+  }
+}
