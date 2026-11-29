@@ -639,6 +639,7 @@ pip install tollbooth-dpyc[nostr,x402]
 |----------|----------|---------|
 | `TOLLBOOTH_NOSTR_OPERATOR_NSEC` | Yes | The single bootstrap key. Identity, Secure Courier, audit signing. |
 | `NEON_DATABASE_URL` | Trust-root only | Neon Postgres URL. Only for `vault_source="env"` (self-provisioned Authority). |
+| `TOLLBOOTH_COURIER_WEB_URL` | No | Base of the Courier web client that courier requests link to (`courier_url`). Default `https://courier.tollbooth-dpyc.com`. |
 
 Certified operators (the default) do **not** set `NEON_DATABASE_URL`. They discover it from the Authority via encrypted Nostr DM during bootstrap.
 
