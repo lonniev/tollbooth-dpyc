@@ -13,10 +13,16 @@ to an "issue reporting not configured" situation rather than failing.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.constants import ErrorCode
 from tollbooth.github_issues_client import GitHubError, GitHubIssuesClient
+from tollbooth.runtime import resolve_npub
+from tollbooth.tool_identity import capability_uuid
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 _MAX_TITLE = 200
 _MAX_BODY = 10_000
@@ -110,3 +116,50 @@ async def report_issue_tool(
         "url": url,
         "message": f"Filed as {repo}#{number}; pending maintainer triage.",
     }
+
+
+def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
+    """Register report_issue."""
+
+    @tool
+    async def report_issue(
+        npub: str,
+        title: str,
+        body: str,
+        tool_name: str = "",
+    ) -> dict[str, Any]:
+        """File a field report about this service as a GitHub issue on the operator's repo.
+
+        Found a tool's metadata or response wrong or confusing? Report it where the tool
+        lives. The **author of record is your npub** — no npub / no proof, no issue — and it
+        is stamped into the issue so the report is attributed to you, not the operator. Costs
+        a small fee (a free write to an issue tracker would be abused). The report is PUBLIC
+        and goes to the maintainers' normal triage; nothing is verified here.
+
+        Returns the filed issue's repo, number, and url. If this operator has not enabled
+        field reports, returns an "issue reporting not configured" situation and you are not
+        charged.
+
+        Args:
+            npub: Your Nostr public key (npub1...); the report's author of record.
+            title: One-line summary of the problem.
+            body: The details — which tool, what was wrong, what you expected.
+            tool_name: Optional: the specific tool the report is about
+                (e.g. "schwab_get_option_chain").
+        """
+        try:
+            npub = resolve_npub(npub)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
+        cost = await rt.debit_or_deny(
+            capability_uuid("report_issue"), npub,
+        )
+        if isinstance(cost, dict):
+            return cost
+        creds = await rt.load_credentials(["github_repo", "github_token"])
+        result = await report_issue_tool(creds, npub, title, body, tool_name)
+        if not result.get("success"):
+            # Nothing was filed — refund the fee so a not-configured / rejected
+            # report never costs the patron.
+            await rt.rollback_debit(capability_uuid("report_issue"), npub)
+        return result
