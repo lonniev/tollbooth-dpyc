@@ -4780,27 +4780,6 @@ def register_standard_tools(
 
     oracle.register(mcp, rt, tool, slug=slug)
 
-    # -- Authority delegation -------------------------------------------
-
-    @tool
-    async def check_authority_balance() -> dict[str, Any]:
-        """Check this operator's tax balance at the Authority.
-
-        Returns the sats available for certifying patron credit purchases.
-        When this balance reaches zero, patron top-ups cannot be certified
-        and the operator must call purchase_credits on the Authority.
-
-        This is the operator's own funding — not a patron balance. Free.
-        """
-        try:
-            certifier, _ = await rt._certifier()
-            return await certifier.check_balance()
-        except Exception as e:  # noqa: BLE001
-            return {
-                "success": False,
-                "error": f"Authority balance check failed: {e}",
-            }
-
     # -- Pricing model CRUD (tollbooth.tools.pricing) --------------------
 
     pricing.register(mcp, rt, tool, service_name=service_name)
