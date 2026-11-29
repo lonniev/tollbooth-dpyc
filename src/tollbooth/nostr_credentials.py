@@ -36,7 +36,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -96,9 +96,6 @@ _KIND_DELETION = 5  # NIP-09 event deletion
 
 # How far ahead of our clock a DM's own timestamp may run and still count.
 _CLOCK_SKEW_SECONDS = 300
-
-# A channel for one (npub, service) may be replaced at most this often.
-_REOPEN_AFTER_SECONDS = 120
 
 # Other Nostr clients follow NIP-59 and backdate their gift wraps up to 48
 # hours, so a read for gift wraps reaches back this far. Ours carry the real
@@ -353,6 +350,30 @@ def courier_url(
     )
     return f"{base}/#{fragment}"
 
+
+@dataclass(frozen=True)
+class OpenRequest:
+    """A courier request that can still be answered.
+
+    A request is answerable until its DM leaves the relays (``DM_EXPIRES_IN``
+    after it was sent) or its nonce expires, whichever comes first: the same
+    window ``courier_url`` puts in its link.
+    """
+
+    nonce: str
+    rendezvous_relay: str
+    expiry: float
+    opened_at: float
+    bound_to: str
+
+    @property
+    def answerable_until(self) -> float:
+        return min(self.expiry, self.opened_at + DM_EXPIRES_IN)
+
+    def seconds_left(self, now: float) -> int:
+        return max(0, math.ceil(self.answerable_until - now))
+
+
 # NACK copy sent to the sender of a popped courier DM whose anti-replay
 # token did NOT match the open channel. Deliberately does NOT reveal the
 # expected nonce phrase — telling an unknown sender the token they should
@@ -473,18 +494,20 @@ class CourierValidationError(CourierError):
 
 
 class CourierChannelBusy(CourierError):
-    """A channel for this (npub, service) opened moments ago.
+    """A request for this (npub, service) is still open, and the caller is not
+    the one it is bound to.
 
-    Opening a channel replaces any one pending for the same npub and
-    service, and anyone may ask. Spacing the asks keeps a stranger from
-    replacing a patron's channel faster than the patron can answer it, and
-    caps the challenge DMs the patron receives.
+    Opening a channel replaces any one pending for the same npub and service,
+    and anyone may ask. So a request is never replaced while it can still be
+    answered: a stranger cannot strand a patron's reply, and the patron gets
+    one challenge DM at a time. ``retry_after`` is how long until the open
+    request can no longer be answered.
     """
 
     def __init__(self, retry_after: int) -> None:
         super().__init__(
-            f"A channel for this npub opened moments ago. Use the session "
-            f"phrase that request returned, or ask again in {retry_after}s."
+            f"A request for this npub is still open. Use the session phrase "
+            f"that request returned, or ask again in {retry_after}s."
         )
         self.retry_after = retry_after
 
@@ -1100,23 +1123,116 @@ class NostrCredentialExchange:
             except Exception:
                 logger.warning("pending channel %s not removed from the vault", service, exc_info=True)
 
-    async def seconds_until_reopen(self, npub: str, service: str) -> int:
-        """Seconds until a channel for (npub, service) may be replaced; 0 if now.
+    async def open_request(self, npub: str, service: str) -> OpenRequest | None:
+        """The request open on (npub, service) that can still be answered, if any.
 
-        Reads the pending record in memory, else the vault, so every process
-        of the operator sees the same channel.
+        Reads this process's record first. When that is missing or no longer
+        answerable, reads the vault, which every process of the operator
+        writes, and adopts what it finds there.
         """
-        pending = self._pending_nonces.get((npub, service))
-        expiry = pending[1] if pending else None
-        if expiry is None and self._credential_vault is not None:
-            blob = await self._vault_fetch(f"__pending__{service}", npub)
-            if blob:
-                expiry = float(blob.get("expiry", 0) or 0)
+        key = (npub, service)
         now = time.time()
-        if not expiry or expiry <= now:
-            return 0
-        age = now - (expiry - self._freshness_window)
-        return max(0, math.ceil(_REOPEN_AFTER_SECONDS - age))
+        found = self._open_request_in_memory(key)
+        if (found is None or found.answerable_until <= now) and self._credential_vault is not None:
+            blob = await self._vault_fetch(f"__pending__{service}", npub)
+            stored = self._open_request_from(blob)
+            if blob is not None and stored is not None and stored.answerable_until > now:
+                self._adopt_pending(key, blob)
+                found = stored
+        if found is None or found.answerable_until <= now:
+            return None
+        return found
+
+    def _open_request_in_memory(self, key: tuple[str, str]) -> OpenRequest | None:
+        pending = self._pending_nonces.get(key)
+        relay = self._pinned_relays.get(key)
+        if pending is None or not relay:
+            return None
+        nonce, expiry = pending
+        return OpenRequest(
+            nonce=nonce, rendezvous_relay=relay, expiry=expiry,
+            opened_at=expiry - self._freshness_window,
+            bound_to=self._bound_to.get(key, ""),
+        )
+
+    def _open_request_from(self, blob: dict[str, Any] | None) -> OpenRequest | None:
+        """The request a ``__pending__`` vault record describes, if it names one."""
+        if not blob or "nonce" not in blob or not blob.get("rendezvous_relay"):
+            return None
+        # JSON round-trips numbers as strings; coerce before comparing.
+        expiry = float(blob.get("expiry", 0) or 0)
+        return OpenRequest(
+            nonce=str(blob["nonce"]), rendezvous_relay=str(blob["rendezvous_relay"]),
+            expiry=expiry, opened_at=expiry - self._freshness_window,
+            bound_to=str(blob.get("bound_to") or ""),
+        )
+
+    def _adopt_pending(self, key: tuple[str, str], blob: dict[str, Any]) -> None:
+        """Make this process's record of a channel the vault's ``__pending__`` record.
+
+        The vault is the record every process shares, so what it holds replaces
+        what this process remembers: nonce, expiry, binding, pin, and the
+        ephemeral agent key of a self-DM channel.
+        """
+        with self._lock:
+            # JSON round-trips numbers as strings; coerce before comparing.
+            self._pending_nonces[key] = (str(blob["nonce"]), float(blob.get("expiry", 0) or 0))
+            self._bound_to[key] = str(blob.get("bound_to") or "")
+            pin_url = blob.get("rendezvous_relay")
+            if pin_url:
+                self._pinned_relays[key] = pin_url
+            agent_nsec_hex = blob.get("agent_nsec_hex")
+            if agent_nsec_hex:
+                restored_key = PrivateKey(bytes.fromhex(agent_nsec_hex))
+                self._ephemeral_agents[key] = restored_key
+        if agent_nsec_hex:
+            logger.info(
+                "Restored ephemeral agent %s for %s/%s from the vault",
+                restored_key.public_key.bech32()[:20], key[0][:16], key[1],
+            )
+
+    def _still_open(
+        self, request: OpenRequest, recipient_npub: str, service: str, state: str,
+    ) -> dict[str, Any]:
+        """The answer to a request for a channel that is already open: its own
+        nonce and relay, and no new DM."""
+        until = int(request.answerable_until)
+        sent = datetime.fromtimestamp(request.opened_at, UTC).strftime("%H:%M:%S UTC")
+        until_text = datetime.fromtimestamp(until, UTC).strftime("%H:%M:%S UTC")
+        link = courier_url(
+            relay=request.rendezvous_relay,
+            nonce=request.nonce,
+            operator_npub=self._npub,
+            recipient_npub=recipient_npub,
+            service=service,
+            expires_at=until,
+        )
+        result: dict[str, Any] = {
+            "success": True,
+            "npub": self._npub,
+            "relays": self._relays,
+            "service": service,
+            "freshness_window_seconds": self._freshness_window,
+            "instructions": render_delimited_instructions(self._templates[service]),
+            "nonce": request.nonce,
+            "welcome_dm_sent": False,
+            "request_still_open": True,
+            "rendezvous_relay": request.rendezvous_relay,
+            "answerable_until": until,
+            "courier_url": link,
+            "message": (
+                f"A request to {recipient_npub} is already open. Its DM went out "
+                f"via {request.rendezvous_relay} at {sent} and can be answered "
+                f"until {until_text}. No new DM was sent. Tell the user to answer "
+                f"that DM, then collect the reply with the session phrase "
+                f"\"{request.nonce}\" as the nonce argument. Or give the user "
+                f"this link to read and answer it in their browser: {link}"
+            ),
+        }
+        agent_key = self._ephemeral_agents.get((recipient_npub, state))
+        if agent_key is not None:
+            result["agent_npub"] = agent_key.public_key.bech32()
+        return result
 
     async def open_channel(
         self,
@@ -1140,6 +1256,12 @@ class NostrCredentialExchange:
 
         If ``recipient_npub`` is omitted, falls back to returning the
         operator's npub and instructions for manual DM initiation.
+
+        While a request on the same channel can still be answered (see
+        ``OpenRequest``), it is not replaced: a caller with the same
+        ``bound_to`` gets its nonce and relay back with
+        ``request_still_open`` and no new DM; anyone else gets
+        ``CourierChannelBusy``.
 
         Args:
             service: Template service name (e.g., "x", "openai").
@@ -1178,9 +1300,16 @@ class NostrCredentialExchange:
         verify_at = _quoted_text(verify_at)
 
         if recipient_npub:
-            wait = await self.seconds_until_reopen(recipient_npub, state)
-            if wait:
-                raise CourierChannelBusy(wait)
+            # An open request is answered, never replaced: replacing it strands
+            # a reply the patron may already have sent (Task Booth, 2026-11-29).
+            # The connection it is bound to gets its nonce back and no second
+            # DM; anyone else waits until it can no longer be answered, since
+            # the nonce is not theirs to learn.
+            still_open = await self.open_request(recipient_npub, state)
+            if still_open is not None:
+                if bound_to and still_open.bound_to == bound_to:
+                    return self._still_open(still_open, recipient_npub, service, state)
+                raise CourierChannelBusy(still_open.seconds_left(time.time()))
 
         template = self._templates[service]
         instructions = render_delimited_instructions(template)
@@ -1197,8 +1326,6 @@ class NostrCredentialExchange:
         await asyncio.to_thread(self._start_subscription)
 
         # Build the welcome message for the patron
-        from datetime import datetime
-
         from tollbooth import __version__ as _tb_version
         from tollbooth.credential_templates import (
             courier_form_schema,
@@ -2069,23 +2196,18 @@ class NostrCredentialExchange:
                             exc_info=True,
                         )
                     return None, ErrorCode.COURIER_TOKEN_EXPIRED
-                self._pending_nonces[nonce_key] = (pending["nonce"], p_expiry)
+                self._adopt_pending(nonce_key, pending)
                 expected = self._pending_nonces[nonce_key]
-                self._bound_to[nonce_key] = str(pending.get("bound_to") or "")
-                pin_url = pending.get("rendezvous_relay")
-                if pin_url:
-                    self._pinned_relays[nonce_key] = pin_url
-                    pinned = pin_url
-                agent_nsec_hex = pending.get("agent_nsec_hex")
-                if agent_nsec_hex and nonce_key not in self._ephemeral_agents:
-                    restored_key = PrivateKey(bytes.fromhex(agent_nsec_hex))
-                    with self._lock:
-                        self._ephemeral_agents[nonce_key] = restored_key
-                    logger.info(
-                        "Cold-start: restored ephemeral agent %s for %s/%s",
-                        restored_key.public_key.bech32()[:20],
-                        sender_npub[:16], service,
-                    )
+                pinned = self._pinned_relays.get(nonce_key)
+        elif expected is not None and nonce != expected[0] and self._credential_vault is not None:
+            # This process may remember a channel another process has since
+            # replaced. The vault holds the current one; a nonce that matches
+            # it is the right nonce, whatever this process remembers.
+            pending = await self._vault_fetch(f"__pending__{service}", sender_npub)
+            if pending and pending.get("nonce") == nonce:
+                self._adopt_pending(nonce_key, pending)
+                expected = self._pending_nonces[nonce_key]
+                pinned = self._pinned_relays.get(nonce_key)
 
         if expected is None:
             return None, ErrorCode.COURIER_NO_PENDING_RECORD

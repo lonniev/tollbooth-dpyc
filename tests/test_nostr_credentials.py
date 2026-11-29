@@ -19,7 +19,7 @@ from tollbooth.nostr_credentials import (
     _KIND_PRIVATE_DM,
     _KIND_SEAL,
     _PEER_WRAP_BACKDATE_SECONDS,
-    _REOPEN_AFTER_SECONDS,
+    DM_EXPIRES_IN,
     CourierChannelBusy,
     CourierError,
     CourierNotReady,
@@ -2025,7 +2025,8 @@ class TestConcurrentExchanges:
     @pytest.mark.asyncio
     async def test_second_open_channel_same_service_replaces_nonce(self):
         """Re-opening a channel for the same service overwrites the old nonce,
-        once the old one has stood for the reopen spacing (F22)."""
+        once the old request can no longer be answered (F22). Until then an
+        unbound channel refuses the second ask without disclosing the nonce."""
         ex = _make_exchange(templates=self._two_service_templates())
         npub = "npub1test123"
 
@@ -2036,11 +2037,12 @@ class TestConcurrentExchanges:
             )
             with pytest.raises(CourierChannelBusy) as busy:
                 await ex.open_channel("x", greeting="Too soon", recipient_npub=npub)
-            assert 0 < busy.value.retry_after <= _REOPEN_AFTER_SECONDS
+            assert DM_EXPIRES_IN - 5 < busy.value.retry_after <= DM_EXPIRES_IN
+            assert r1["nonce"] not in str(busy.value)
             assert ex._pending_nonces[(npub, "x")][0] == r1["nonce"]
 
             nonce, expiry = ex._pending_nonces[(npub, "x")]
-            ex._pending_nonces[(npub, "x")] = (nonce, expiry - _REOPEN_AFTER_SECONDS)
+            ex._pending_nonces[(npub, "x")] = (nonce, expiry - DM_EXPIRES_IN)
             r2 = await ex.open_channel(
                 "x", greeting="Second attempt", recipient_npub=npub,
             )
@@ -2052,16 +2054,24 @@ class TestConcurrentExchanges:
     @pytest.mark.asyncio
     async def test_a_channel_another_process_opened_is_also_spaced(self):
         """F22: the pending record in the vault counts, not only this process's."""
-        ex = _make_exchange(templates=self._two_service_templates())
-        ex._credential_vault = object()
-        opened_now = {"nonce": "n", "expiry": time.time() + ex._freshness_window}
-        with patch.object(ex, "_vault_fetch", AsyncMock(return_value=opened_now)):
-            assert await ex.seconds_until_reopen("npub1x", "x") > 0
-        lapsed = {"nonce": "n", "expiry": time.time() - 1}
-        with patch.object(ex, "_vault_fetch", AsyncMock(return_value=lapsed)):
-            assert await ex.seconds_until_reopen("npub1x", "x") == 0
-        with patch.object(ex, "_vault_fetch", AsyncMock(return_value=None)):
-            assert await ex.seconds_until_reopen("npub1x", "x") == 0
+        relay = "wss://relay.test.com"
+
+        async def open_request_seen(blob):
+            ex = _make_exchange(templates=self._two_service_templates())
+            ex._credential_vault = object()
+            with patch.object(ex, "_vault_fetch", AsyncMock(return_value=blob)):
+                return ex, await ex.open_request("npub1x", "x")
+
+        opened_now = {
+            "nonce": "n", "expiry": time.time() + 3600, "rendezvous_relay": relay,
+        }
+        ex, found = await open_request_seen(opened_now)
+        assert found is not None and found.nonce == "n" and found.rendezvous_relay == relay
+        # adopted, so this process now answers for the channel without the vault
+        assert ex._pending_nonces[("npub1x", "x")][0] == "n"
+        lapsed = {"nonce": "n", "expiry": time.time() - 1, "rendezvous_relay": relay}
+        assert (await open_request_seen(lapsed))[1] is None
+        assert (await open_request_seen(None))[1] is None
 
 
 # ── Conversational DM Flow Tests ──────────────────────────────────────────

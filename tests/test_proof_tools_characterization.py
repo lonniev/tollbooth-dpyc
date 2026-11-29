@@ -59,7 +59,7 @@ class FakeExchange:
         self._credential_vault = None
         self.popped: list[tuple] = []      # (event_id, nacked: bool)
         self.sent_dms: list[str] = []
-        self.reopen_wait = 0
+        self.open_req = None
         self.fetched = 0
         self._freshness_window = 3600
         self.closed: list[tuple] = []
@@ -70,8 +70,8 @@ class FakeExchange:
         self._pinned_relays.pop((npub, service), None)
         self._ephemeral_agents.pop((npub, service), None)
 
-    async def seconds_until_reopen(self, npub, service):
-        return self.reopen_wait
+    async def open_request(self, npub, service):
+        return self.open_req
 
     async def _resolve_pinned_record(self, npub, service, nonce, *, bound_to=""):
         self.resolved_for = bound_to
@@ -482,20 +482,67 @@ async def test_request_propagates_open_channel_failure(patron):
 
 @pytest.mark.asyncio
 async def test_a_proof_channel_opened_moments_ago_is_not_replaced(patron):
-    """F22: refused before the purge, which would take the open channel's reply."""
+    """F22: an open request is never purged; a caller it is not bound to is
+    refused by open_channel, and the purge never runs."""
+    from tollbooth.nostr_credentials import CourierChannelBusy, OpenRequest
+
     ex = FakeExchange(candidates=[])
-    ex.reopen_wait = 75
+    now = time.time()
+    ex.open_req = OpenRequest(
+        nonce="bold-hawk-42", rendezvous_relay=PIN, expiry=now + 3500,
+        opened_at=now - 100, bound_to="someone-else",
+    )
     rt = OperatorRuntime(tool_registry={}, service_name="Test",
                          holder_auth_url="https://op.example")
-    rt._courier = SimpleNamespace(_exchange=ex, open_channel=AsyncMock())
+    rt._courier = SimpleNamespace(
+        _exchange=ex, open_channel=AsyncMock(side_effect=CourierChannelBusy(500)),
+    )
     rt.store_patron_session = AsyncMock()
     tools = _register(rt)
 
     r = await tools["request_npub_proof"](patron_npub=patron)
     assert r["error_code"] == "courier_channel_busy"
-    assert r["retry_after_seconds"] == 75
+    assert r["retry_after_seconds"] == 500
+    assert "bold-hawk-42" not in r["error"]
     assert ex.fetched == 0
-    rt._courier.open_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_proof_request_still_open_comes_back_with_its_own_nonce(patron):
+    """The holder that opened the request gets its nonce back, no new DM, no purge."""
+    from tollbooth.nostr_credentials import OpenRequest
+
+    ex = FakeExchange(candidates=[
+        {"id": "reply", "_relay": PIN, **SIGNED, "_plaintext": _delimited(nonce="bold-hawk-42")},
+    ])
+    now = time.time()
+    ex.open_req = OpenRequest(
+        nonce="bold-hawk-42", rendezvous_relay=PIN, expiry=now + 3500,
+        opened_at=now - 227, bound_to=HOLDER,
+    )
+    until = int(now - 227 + 600)
+    rt = OperatorRuntime(tool_registry={}, service_name="Test",
+                         holder_auth_url="https://op.example")
+    rt._courier = SimpleNamespace(
+        _exchange=ex,
+        open_channel=AsyncMock(return_value={
+            "success": True, "nonce": "bold-hawk-42", "rendezvous_relay": PIN,
+            "request_still_open": True, "welcome_dm_sent": False,
+            "answerable_until": until,
+        }),
+    )
+    tools = _register(rt)
+
+    r = await tools["request_npub_proof"](patron_npub=patron)
+
+    assert r["success"] is True
+    assert r["nonce"] == "bold-hawk-42"
+    assert r["request_still_open"] is True
+    assert r["rendezvous_relay"] == PIN
+    assert r["answerable_until"] == until
+    assert "No new DM was sent" in r["message"]
+    assert "receive_npub_proof" in r["message"]
+    assert ex.fetched == 0 and ex.popped == []
 
 
 # ── check_proof_status ────────────────────────────────────────────────
@@ -676,9 +723,8 @@ async def test_a_new_request_does_not_purge_another_holders_reply(patron):
 
     async def reopen(npub, state):
         asked.append((npub, state))
-        return 0
 
-    ex.seconds_until_reopen = reopen
+    ex.open_request = reopen
     rt = OperatorRuntime(tool_registry={}, service_name="Test Operator",
                          holder_auth_url="https://op.example")
     rt._courier = SimpleNamespace(
@@ -693,5 +739,5 @@ async def test_a_new_request_does_not_purge_another_holders_reply(patron):
 
     assert r["success"] is True
     assert ex.popped == [("stale", False)]
-    # the busy guard is this holder's own, never the other holder's
+    # the open-request check is this holder's own, never the other holder's
     assert asked == [(patron, _proof_state(HOLDER))]
