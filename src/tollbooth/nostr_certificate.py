@@ -15,6 +15,7 @@ from typing import Any
 
 import tollbooth.certificate as _cert_mod
 from tollbooth.certificate import UNDERSTOOD_PROTOCOLS, CertificateError
+from tollbooth.npub import npub_to_hex
 
 logger = logging.getLogger(__name__)
 
@@ -31,13 +32,6 @@ def _get_tag_value(tags: list[list[str]], key: str) -> str | None:
         if len(tag) >= 2 and tag[0] == key:
             return tag[1]
     return None
-
-
-def _npub_to_hex(npub: str) -> str:
-    """Convert a bech32 npub to hex pubkey string."""
-    from pynostr.key import PublicKey  # type: ignore[import-untyped]
-
-    return PublicKey.from_npub(npub).hex()
 
 
 def verify_nostr_certificate(
@@ -94,7 +88,7 @@ def verify_nostr_certificate(
 
     # 2. Verify signer is the expected Authority
     try:
-        authority_hex = _npub_to_hex(authority_npub)
+        authority_hex = npub_to_hex(authority_npub, strict=False)
     except Exception as e:
         raise CertificateError(f"Invalid authority npub: {e}") from e
 

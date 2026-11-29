@@ -11,7 +11,7 @@ from tollbooth.nostr_audit import (
     AuditedVault,
     NostrAuditPublisher,
     _extract_audit_fields,
-    _npub_to_hex,
+    _hex_or_as_is,
 )
 
 # ---------------------------------------------------------------------------
@@ -96,17 +96,17 @@ class TestExtractAuditFields:
 
 
 # ---------------------------------------------------------------------------
-# _npub_to_hex
+# _hex_or_as_is
 # ---------------------------------------------------------------------------
 
 
 class TestNpubToHex:
     def test_non_npub_passthrough(self) -> None:
-        assert _npub_to_hex("user_01KGZ") == "user_01KGZ"
+        assert _hex_or_as_is("user_01KGZ") == "user_01KGZ"
 
     @patch("tollbooth.nostr_audit._HAS_PYNOSTR", False)
     def test_no_pynostr_passthrough(self) -> None:
-        assert _npub_to_hex("npub1abc123") == "npub1abc123"
+        assert _hex_or_as_is("npub1abc123") == "npub1abc123"
 
 
 # ---------------------------------------------------------------------------

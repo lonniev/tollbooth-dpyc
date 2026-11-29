@@ -24,6 +24,8 @@ import time
 import uuid
 from typing import Any
 
+from tollbooth.npub import npub_to_hex
+
 logger = logging.getLogger(__name__)
 
 IDENTITY_CREDENTIAL_KIND = 30080
@@ -54,13 +56,6 @@ DEFAULT_CREDENTIAL_TTL_SECONDS = 30 * 24 * 3600
 
 class IdentityCredentialError(Exception):
     """Raised when an identity credential fails validation."""
-
-
-def _npub_to_hex(npub: str) -> str:
-    """Convert a bech32 npub to hex pubkey string."""
-    from pynostr.key import PublicKey  # type: ignore[import-untyped]
-
-    return PublicKey.from_npub(npub).hex()
 
 
 def _hex_to_npub(hex_pubkey: str) -> str:
@@ -106,7 +101,7 @@ def sign_identity_credential(
         raise IdentityCredentialError(f"Invalid operator nsec: {e}") from e
 
     try:
-        citizen_hex = _npub_to_hex(citizen_npub)
+        citizen_hex = npub_to_hex(citizen_npub, strict=False)
     except Exception as e:
         raise IdentityCredentialError(f"Invalid citizen npub: {e}") from e
 
@@ -255,7 +250,7 @@ def verify_identity_credential(
 
     # 7. Verify signer matches claimed operator
     try:
-        operator_hex = _npub_to_hex(operator_npub)
+        operator_hex = npub_to_hex(operator_npub, strict=False)
     except Exception:  # noqa: BLE001
         operator_hex = ""
     if operator_hex and event.pubkey != operator_hex:
@@ -348,8 +343,8 @@ def sign_peer_grant(
     if origin not in PEER_GRANT_ORIGINS:
         raise IdentityCredentialError(f"origin must be one of {PEER_GRANT_ORIGINS}.")
     try:
-        peer_hex = _npub_to_hex(peer_npub)
-        patron_hex = _npub_to_hex(patron_npub)
+        peer_hex = npub_to_hex(peer_npub, strict=False)
+        patron_hex = npub_to_hex(patron_npub, strict=False)
     except Exception as e:
         raise IdentityCredentialError(f"Invalid npub: {e}") from e
     if peer_hex == patron_hex:
@@ -413,7 +408,7 @@ def _sign_grant(
         raise IdentityCredentialError(f"Invalid operator nsec: {e}") from e
 
     try:
-        patron_hex = _npub_to_hex(patron_npub)
+        patron_hex = npub_to_hex(patron_npub, strict=False)
     except Exception as e:
         raise IdentityCredentialError(f"Invalid patron npub: {e}") from e
 
@@ -524,7 +519,7 @@ def verify_peer_grant(
         expected_operator_hex=expected_operator_hex, approval=_PEER_APPROVAL,
     )
     try:
-        expected_peer_hex = _npub_to_hex(expected_peer_npub)
+        expected_peer_hex = npub_to_hex(expected_peer_npub, strict=False)
     except Exception as e:
         raise IdentityCredentialError("wrong_peer") from e
     if _get_tag_value(tags, "peer") != expected_peer_hex:
@@ -535,7 +530,7 @@ def verify_peer_grant(
     origin = claims["origin"]
     if origin not in PEER_GRANT_ORIGINS:
         raise IdentityCredentialError("malformed")
-    approver = _npub_to_hex(expected_patron_npub) if origin == "peer" else expected_peer_hex
+    approver = npub_to_hex(expected_patron_npub, strict=False) if origin == "peer" else expected_peer_hex
     if claims["approver"] != approver:
         raise IdentityCredentialError("wrong_approver")
     return {**claims, "peer_npub": expected_peer_npub, "scope": PEER_GRANT_SCOPE}
@@ -610,7 +605,7 @@ def _verify_grant(
         raise IdentityCredentialError("malformed")
 
     try:
-        expected_patron_hex = _npub_to_hex(expected_patron_npub)
+        expected_patron_hex = npub_to_hex(expected_patron_npub, strict=False)
     except Exception as e:
         raise IdentityCredentialError("wrong_npub") from e
 

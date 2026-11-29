@@ -15,8 +15,8 @@ from pynostr.key import PrivateKey, PublicKey  # type: ignore[import-untyped]
 from tollbooth.authority.nostr_signing import (
     NOSTR_CERT_KIND,
     AuthorityNostrSigner,
-    _npub_to_hex,
 )
+from tollbooth.npub import npub_to_hex
 
 
 def test_signer_properties_match_key():
@@ -29,7 +29,7 @@ def test_signer_properties_match_key():
 
 def test_npub_to_hex_roundtrip():
     pub = PrivateKey().public_key
-    assert _npub_to_hex(pub.bech32()) == pub.hex()
+    assert npub_to_hex(pub.bech32(), strict=False) == pub.hex()
 
 
 def test_sign_certificate_event_verifies_and_carries_claims():

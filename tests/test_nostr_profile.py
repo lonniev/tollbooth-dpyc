@@ -16,7 +16,7 @@ from pynostr.key import PrivateKey
 from tollbooth import nostr_profile
 from tollbooth.nostr_profile import fetch_profile, publish_event, publish_profile_event
 
-# A real npub so _npub_to_hex succeeds; the per-relay I/O is mocked.
+# A real npub so npub_to_hex succeeds; the per-relay I/O is mocked.
 _NPUB = PrivateKey().public_key.bech32()
 
 # The relay set the fan-out iterates. Stubbed so these unit tests never touch

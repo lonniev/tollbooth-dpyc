@@ -30,12 +30,14 @@ from typing import Any
 
 import httpx
 
+from tollbooth.npub import npub_to_hex
+
 logger = logging.getLogger(__name__)
 
 # Optional imports — graceful degradation
 try:
     from pynostr.event import Event  # type: ignore[import-untyped]
-    from pynostr.key import PrivateKey, PublicKey  # type: ignore[import-untyped]
+    from pynostr.key import PrivateKey  # type: ignore[import-untyped]
 
     _HAS_PYNOSTR = True
 except ImportError:
@@ -65,17 +67,6 @@ _WS_CONNECT_TIMEOUT = 10  # seconds
 _WS_RECV_TIMEOUT = 10  # seconds
 _NIP11_TIMEOUT = 10  # seconds
 _SELF_DM_SUBSCRIBE_TIMEOUT = 15  # seconds
-
-
-class DiagnosticError(Exception):
-    """Base error for diagnostic operations."""
-
-
-def _npub_to_hex(npub: str) -> str:
-    """Convert npub bech32 to 32-byte hex pubkey."""
-    if not _HAS_PYNOSTR:
-        raise DiagnosticError("pynostr required for npub conversion")
-    return PublicKey.from_npub(npub).hex()
 
 
 async def _fetch_nip11(relay_url: str) -> dict[str, Any]:
@@ -652,7 +643,7 @@ async def courier_ping(
 
     # Resolve recipient
     try:
-        recipient_hex = _npub_to_hex(npub)
+        recipient_hex = npub_to_hex(npub, strict=False)
     except Exception as exc:  # noqa: BLE001
         return {
             "success": False,

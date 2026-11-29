@@ -355,9 +355,9 @@ async def send_approval_request(
     # The fetch and NIP-09 deletes are blocking websocket I/O, so run them off
     # the event loop (same reasoning as the courier drains in 0.44.3 / M1.2).
     def _purge_stale() -> int:
-        from tollbooth.nostr_credentials import _npub_to_hex
+        from tollbooth.npub import npub_to_hex
         exchange = courier._exchange
-        patron_hex = _npub_to_hex(patron_npub)
+        patron_hex = npub_to_hex(patron_npub)
         exchange._fetch_dms_from_relays()
         others = _other_proof_channels(exchange, patron_npub, state)
         stale = [
@@ -632,12 +632,12 @@ async def collect_signed_approval(
         _NACK_TOKEN,
         DuplicateFieldError,
         _courier_resolve_error,
-        _npub_to_hex,
         _parse_reply,
         _repeated_field_nack,
     )
+    from tollbooth.npub import npub_to_hex
 
-    patron_hex = _npub_to_hex(resolved)
+    patron_hex = npub_to_hex(resolved)
     nonce_key = (resolved, state)
 
     # Resolve + verify the pinned rendezvous relay for this exact

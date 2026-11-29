@@ -235,11 +235,11 @@ def verify_signature_record(
 
     ``operator_npub``, for a DM reply, must be the npub that witnessed it.
     """
-    from tollbooth.nostr_credentials import _npub_to_hex
+    from tollbooth.npub import npub_to_hex
 
     if not isinstance(record, dict) or record.get("statement_hash") != statement_hash:
         return "the record is not over this statement"
-    signer_hex = _npub_to_hex(signer_npub)
+    signer_hex = npub_to_hex(signer_npub)
     method = record.get("method")
     if method == "signed_request":
         event, body = record.get("event"), record.get("body")
@@ -261,7 +261,7 @@ def verify_signature_record(
             return "the reply is not this signer's signed event"
         if _verified_id(witness) is None:
             return "the witness does not verify"
-        if operator_npub and witness["pubkey"] != _npub_to_hex(operator_npub):
+        if operator_npub and witness["pubkey"] != npub_to_hex(operator_npub):
             return "the witness is not this operator's"
         if (_tags(witness, "u") != [SIGNATURE_WITNESS_TOOL] or _tags(witness, "e") != [reply_id]
                 or _tags(witness, "p") != [signer_hex] or _tags(witness, "sha256") != [statement_hash]):

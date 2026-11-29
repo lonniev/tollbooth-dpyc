@@ -152,28 +152,30 @@ EXPECTED: dict[str, dict[str, tuple]] = {
     },
 }
 
-# Where each module's conversion lives, and which behavior it has.
-CONVERSIONS: dict[str, tuple[str, str, str]] = {
-    "nostr_credentials": ("tollbooth.nostr_credentials", "_npub_to_hex", "strict"),
-    "nostr_audit": ("tollbooth.nostr_audit", "_npub_to_hex", "audit"),
-    "nostr_diagnostics": ("tollbooth.nostr_diagnostics", "_npub_to_hex", "pynostr"),
-    "oauth2_collector": ("tollbooth.oauth2_collector", "_npub_to_hex", "collector"),
-    "identity_credential": ("tollbooth.identity_credential", "_npub_to_hex", "pynostr"),
-    "nostr_certificate": ("tollbooth.nostr_certificate", "_npub_to_hex", "pynostr"),
-    "nostr_profile": ("tollbooth.nostr_profile", "_npub_to_hex", "pynostr"),
-    "authority.nostr_signing": ("tollbooth.authority.nostr_signing", "_npub_to_hex", "pynostr"),
+# The conversion each module uses (module, function, keyword arguments) and the
+# behavior it had when each module carried its own private copy.
+CONVERSIONS: dict[str, tuple[str, str, dict[str, bool], str]] = {
+    "nostr_credentials": ("tollbooth.npub", "npub_to_hex", {}, "strict"),
+    "nostr_audit": ("tollbooth.nostr_audit", "_hex_or_as_is", {}, "audit"),
+    "nostr_diagnostics": ("tollbooth.npub", "npub_to_hex", {"strict": False}, "pynostr"),
+    "oauth2_collector": ("tollbooth.oauth2_collector", "_operator_pubkey_hex", {}, "collector"),
+    "identity_credential": ("tollbooth.npub", "npub_to_hex", {"strict": False}, "pynostr"),
+    "nostr_certificate": ("tollbooth.npub", "npub_to_hex", {"strict": False}, "pynostr"),
+    "nostr_profile": ("tollbooth.npub", "npub_to_hex", {"strict": False}, "pynostr"),
+    "authority.nostr_signing": ("tollbooth.npub", "npub_to_hex", {"strict": False}, "pynostr"),
 }
 
 
 def _conversion(name: str):
-    module, attr, _ = CONVERSIONS[name]
-    return getattr(importlib.import_module(module), attr)
+    module, attr, kwargs, _ = CONVERSIONS[name]
+    function = getattr(importlib.import_module(module), attr)
+    return lambda value: function(value, **kwargs)
 
 
 @pytest.mark.parametrize("input_name", list(INPUTS))
 @pytest.mark.parametrize("conversion", list(CONVERSIONS))
 def test_conversion_outcome(conversion: str, input_name: str) -> None:
-    expected = EXPECTED[CONVERSIONS[conversion][2]][input_name]
+    expected = EXPECTED[CONVERSIONS[conversion][3]][input_name]
     convert = _conversion(conversion)
     value = INPUTS[input_name]
     if expected[0] == "ok":
