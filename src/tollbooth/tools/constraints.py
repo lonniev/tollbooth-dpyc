@@ -20,11 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
-    """Register ``check_price`` and ``list_constraint_types`` with ``tool``.
-
-    ``mcp`` is unused here; every tool module's ``register`` takes the same
-    three arguments so ``register_standard_tools`` can call each the same way.
-    """
+    """Register ``check_price`` and ``list_constraint_types`` with ``tool``."""
 
     @tool
     async def check_price(tool_id: str, npub: str = "", tool_kwargs: str = "") -> dict[str, Any]:

@@ -7,16 +7,22 @@ so the move is behavior-preserving: the ``_opc`` closure local became
 ``opc = rt._oauth_provider``, ``_OAUTH_SERVICE`` became ``oauth_service``, and
 ``resolve_npub`` became ``rt.resolve_npub``. Pinned by
 tests/test_oauth_tools_characterization.py; the underlying oauth2_collector
-functions are tested in test_oauth2_collector.py.
+functions are tested in test_oauth2_collector.py. ``register`` puts the two
+tools on the wire, only when the runtime has an OAuth provider.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.oauth_situation import OAuthSituation
+from tollbooth.tool_identity import capability_uuid
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -315,3 +321,54 @@ async def check_oauth_status_tool(rt: Any, npub: str) -> dict[str, Any]:
         "status": "completed",
         "message": "Authorization successful. Session activated.",
     }
+
+
+def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
+    """Register ``begin_oauth`` and ``check_oauth_status`` when ``rt`` has an OAuth provider."""
+
+    if rt._oauth_provider is not None:
+        @tool
+        async def begin_oauth(npub: str) -> dict[str, Any]:
+            """Start the OAuth2 authorization flow.
+
+            Returns an authorization URL. Open it in a browser to log in
+            and authorize. Then call ``check_oauth_status`` with the
+            same npub to complete. Free. Proof of npub ownership is
+            required so an observer cannot DOS your account by
+            initiating OAuth flows in your name.
+
+            Do NOT call this pre-emptively. If a session may still be valid,
+            attempt the live tool call first and only begin OAuth when it
+            fails with ``upstream_auth_refresh_needed``. A 'pending'
+            ``check_oauth_status`` is not evidence that an existing session
+            has lapsed.
+
+            Args:
+                npub: Your DPYC patron npub (npub1...).
+            """
+            return await begin_oauth_tool(rt, npub)
+
+        @tool
+        async def check_oauth_status(npub: str) -> dict[str, Any]:
+            """Check whether the OAuth2 authorization flow has completed.
+
+            Call after opening the authorization URL from ``begin_oauth``
+            and completing the login in your browser. Free. Proof of npub
+            ownership is required: OAuth status exposes which upstream
+            services a patron has connected.
+
+            A 'pending' result here does NOT prove an existing session has
+            lapsed — it only reports this authorization attempt. To find out
+            whether a session still works, attempt the live call; fall back
+            to ``begin_oauth`` only on an explicit
+            ``upstream_auth_refresh_needed`` error.
+
+            Args:
+                npub: The same Nostr public key (npub1...) used in begin_oauth.
+            """
+            return await check_oauth_status_tool(rt, npub)
+
+    # Prune registry if OAuth not configured
+    if rt._oauth_provider is None:
+        for cap in ("begin_oauth", "check_oauth_status"):
+            rt._tool_registry.pop(capability_uuid(cap), None)
