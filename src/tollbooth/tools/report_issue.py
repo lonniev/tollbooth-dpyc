@@ -119,7 +119,7 @@ async def report_issue_tool(
 
 
 def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any]) -> None:
-    """Register report_issue."""
+    """Register ``report_issue``."""
 
     @tool
     async def report_issue(

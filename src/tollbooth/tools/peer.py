@@ -21,8 +21,9 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.tools.proof import (
     PEER_SERVICE,
@@ -30,6 +31,9 @@ from tollbooth.tools.proof import (
     collect_signed_approval,
     send_approval_request,
 )
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -259,3 +263,77 @@ def _store_unavailable() -> dict[str, Any]:
         "error_code": ErrorCode.WARMING_UP,
         "error": "Peer grants could not be read just now. Retry in 10-15 seconds.",
     }
+
+
+def register(
+    mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any], *, service_name: str,
+) -> None:
+    """Register the peer grant tools: a patron lets another npub (a Parent, a
+    Supervisor) see their account here and pay for them."""
+
+    @tool
+    async def request_peer_grant(patron_npub: str = "", peer_npub: str = "") -> dict[str, Any]:
+        """Start a peer grant (sponsorship): a peer sees a patron's account and pays for them.
+
+        Either party starts it. The caller proves one of the two npubs and the
+        other gets an approval DM: a peer offers to sponsor the patron, or the
+        patron asks the peer to sponsor them. Once approved, the peer may call
+        ``check_balance``, ``account_statement``, ``purchase_credits`` and
+        ``check_payment`` for the patron — never spend their balance.
+
+        **Human-in-the-loop:** after calling this, STOP and wait for the user
+        to confirm the other party replied, then call ``receive_peer_grant`` once.
+
+        Free.
+
+        Args:
+            patron_npub: Required. The patron whose account the peer would see.
+            peer_npub: Required. The peer (sponsor). This connection proves one of the two.
+        """
+        return await request_peer_grant_tool(
+            rt, patron_npub, peer_npub, service_name=service_name,
+        )
+
+    @tool
+    async def receive_peer_grant(
+        patron_npub: str = "", peer_npub: str = "", nonce: str = "",
+    ) -> dict[str, Any]:
+        """Collect the other party's approval and record the peer grant.
+
+        **Call this only after the user confirms the other party replied.** It
+        drains only the pinned relay, once. The caller proves the same npub it
+        proved for ``request_peer_grant``. The grant lasts as long as the
+        approver chose in their reply (30 days by default, at most 90). Free.
+
+        Args:
+            patron_npub: Required. The patron whose account the peer would see.
+            peer_npub: Required. The peer (sponsor).
+            nonce: Required. The phrase ``request_peer_grant`` returned.
+        """
+        return await receive_peer_grant_tool(rt, patron_npub, peer_npub, nonce)
+
+    @tool
+    async def list_peer_grants(npub: str = "") -> dict[str, Any]:
+        """List an npub's peer grants here, both ways. Free.
+
+        ``peers``: the npubs it lets see its account and pay for it.
+        ``patrons``: the accounts that let it see theirs and pay for them.
+        Only that npub may list them: the caller must prove ``npub``.
+
+        Args:
+            npub: Required. The npub whose grants to list.
+        """
+        return await list_peer_grants_tool(rt, npub)
+
+    @tool
+    async def revoke_peer_grant(npub: str = "", peer_npub: str = "") -> dict[str, Any]:
+        """Withdraw one peer's grant to see and fund a patron's account here. Free.
+
+        The patron may revoke any of their peers, and a peer may drop its own
+        grant. ``forget_credentials`` revokes every peer at once.
+
+        Args:
+            npub: Required. The patron's npub.
+            peer_npub: Required. The peer to revoke.
+        """
+        return await revoke_peer_grant_tool(rt, npub, peer_npub)
