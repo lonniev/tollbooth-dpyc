@@ -5,6 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.132.0] — 2026-11-29
+
+### Changed
+
+- Eight private `_npub_to_hex` copies are now one `tollbooth.npub.npub_to_hex`.
+  Every call site sees exactly what it saw before: the credential, proof and
+  signature paths keep the strict checks, and the other five keep pynostr's
+  plain decode through `strict=False`. `nostr_audit` and `oauth2_collector`
+  keep their own rules in thin adapters around it. The unused
+  `nostr_diagnostics.DiagnosticError` is gone.
+
 ## [0.131.1] — 2026-11-26
 
 ### Changed
