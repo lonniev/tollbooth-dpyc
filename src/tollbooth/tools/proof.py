@@ -437,7 +437,7 @@ async def send_approval_request(
 
     if result.get("request_still_open"):
         until = datetime.fromtimestamp(result["answerable_until"], UTC).strftime("%H:%M UTC")
-        return {
+        open_result: dict[str, Any] = {
             "success": True,
             "nonce": nonce,
             "rendezvous_relay": rendezvous_relay,
@@ -450,6 +450,7 @@ async def send_approval_request(
                 f"with this same nonce after the patron confirms they replied."
             ),
         }
+        return _with_courier_url(open_result, result)
 
     response: dict[str, Any] = {
         "success": True,
@@ -470,6 +471,23 @@ async def send_approval_request(
         # False means the relay refused the gift wrap twice: the patron's
         # client shows a plain-text request with no form to fill in.
         response["form_delivered"] = bool(result["form_delivered"])
+    return _with_courier_url(response, result)
+
+
+def _with_courier_url(response: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Pass through open_channel's courier_url and its message line, when present.
+
+    The link is built once, by ``courier_url()``. This helper only copies it:
+    both a fresh request and a still-open one already carry the same hints
+    (``exp`` is that request's ``answerable_until``).
+    """
+    link = result.get("courier_url")
+    if link:
+        response["courier_url"] = link
+        response["message"] = (
+            f"{response['message']} Or give the user this link to read and "
+            f"answer it in their browser: {link}"
+        )
     return response
 
 

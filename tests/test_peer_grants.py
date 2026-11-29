@@ -364,11 +364,19 @@ async def test_request_goes_through_the_real_courier_and_its_template(setup, mon
     assert form["x-courier-kind"] == "approval" and "allow_for" in form["properties"]
 
     tools = _register(rt)
+    link = (
+        "https://courier.tollbooth-dpyc.com/#v=1&relay=wss%3A%2F%2Frelay.test"
+        f"&nonce={NONCE}&op=npub1op&to=npub1patron&svc=peer_grant&exp=1730000000"
+    )
     with patch.object(courier._exchange, "open_channel",
-                      AsyncMock(return_value={"success": True, "nonce": NONCE})) as opened, \
+                      AsyncMock(return_value={
+                          "success": True, "nonce": NONCE, "courier_url": link,
+                      })) as opened, \
             patch.object(courier._exchange, "_fetch_dms_from_relays"):
         r = await tools["request_peer_grant"](patron_npub=patron, peer_npub=peer)
     assert r["success"] and r["nonce"] == NONCE
+    assert r["courier_url"] == link
+    assert f"Or give the user this link to read and answer it in their browser: {link}" in r["message"]
     kw = opened.await_args.kwargs
     assert opened.await_args.args[0] == "peer_grant"
     assert kw["recipient_npub"] == patron and kw["bound_to"] == peer
@@ -428,11 +436,19 @@ async def test_a_patron_asks_a_peer_to_sponsor_them(setup, monkeypatch):
             patch.object(rt, "vault", AsyncMock(side_effect=RuntimeError("no vault"))):
         courier = await rt.courier()
     tools = _register(rt)
+    link = (
+        "https://courier.tollbooth-dpyc.com/#v=1&relay=wss%3A%2F%2Frelay.test"
+        f"&nonce={NONCE}&op=npub1op&to=npub1peer&svc=peer_grant&exp=1730000000"
+    )
     with patch.object(courier._exchange, "open_channel",
-                      AsyncMock(return_value={"success": True, "nonce": NONCE})) as opened, \
+                      AsyncMock(return_value={
+                          "success": True, "nonce": NONCE, "courier_url": link,
+                      })) as opened, \
             patch.object(courier._exchange, "_fetch_dms_from_relays"):
         r = await tools["request_peer_grant"](patron_npub=patron, peer_npub=peer)
     assert r["success"]
+    assert r["courier_url"] == link
+    assert link in r["message"]
     kw = opened.await_args.kwargs
     assert kw["recipient_npub"] == peer and kw["bound_to"] == patron
     assert kw["channel"] == _pair_channel(patron)

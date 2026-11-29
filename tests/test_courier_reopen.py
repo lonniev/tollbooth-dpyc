@@ -16,6 +16,7 @@ processes do.
 from __future__ import annotations
 
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import pytest
 from pynostr.key import PrivateKey
@@ -33,6 +34,12 @@ RELAY = "wss://relay.pinned"
 HOLDER = "h1"
 #: 12:04:00 to 12:07:47.
 BETWEEN_THE_REQUESTS = 227
+
+
+def _hints(url: str) -> dict[str, str]:
+    """The courier_url fragment, as the Courier page reads it."""
+    return {k: v[0] for k, v in parse_qs(url.split("#", 1)[1], keep_blank_values=True).items()}
+
 
 PROOF = CredentialTemplate(
     service=PROOF_SERVICE,
@@ -158,6 +165,21 @@ async def test_task_booth_double_request_collects_with_the_first_nonce(operator,
     assert second["request_still_open"] is True
     assert second["rendezvous_relay"] == first["rendezvous_relay"] == RELAY
     assert "No new DM was sent" in second["message"]
+    # Both responses carry the same request's link. The test ages the stored
+    # expiry to stand in for elapsed time, which also slides the derived
+    # opened_at, so ``exp`` (``answerable_until``) is earlier on the second
+    # link; the other hints stay the same. In production the expiry is fixed,
+    # and so is the link.
+    assert first["courier_url"].startswith("https://")
+    first_hints, second_hints = _hints(first["courier_url"]), _hints(second["courier_url"])
+    for key in ("v", "relay", "nonce", "op", "to", "svc"):
+        assert first_hints[key] == second_hints[key]
+    assert second_hints["nonce"] == first["nonce"]
+    assert second_hints["relay"] == RELAY
+    assert second_hints["svc"] == PROOF_SERVICE
+    assert int(second_hints["exp"]) == second["answerable_until"]
+    assert f"Or give the user this link to read and answer it in their browser: {first['courier_url']}" in first["message"]
+    assert second["courier_url"] in second["message"]
     assert challenges == 1, "the second request must not DM the patron again"
     assert collected["success"] is True
     assert collected["proven_npub"] == npub
