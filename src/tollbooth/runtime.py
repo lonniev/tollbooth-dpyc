@@ -4601,13 +4601,6 @@ def _dun_self_low_cert_balance(
     threading.Thread(target=_run, daemon=True).start()
 
 
-def _as_plain_dict(value: Any) -> dict[str, Any]:
-    """A plain dict from an MCP model or mapping — ``mcp`` releases differ on which."""
-    if hasattr(value, "model_dump"):
-        return dict(value.model_dump(by_alias=True, exclude_none=True))
-    return dict(value)
-
-
 def _same_npub(a: str, b: str) -> bool:
     try:
         return resolve_npub(a) == resolve_npub(b)
@@ -4703,7 +4696,9 @@ def register_standard_tools(
         proof,
         properties,
         report_issue,
+        request_echo,
         session,
+        status,
     )
     tool = make_slug_tool(mcp, slug, rt.identity_for)
     # Oracle-delegated tools live under the operator's namespace too —
@@ -4748,195 +4743,13 @@ def register_standard_tools(
 
     report_issue.register(mcp, rt, tool)
 
-    # -- Service status ------------------------------------------------
+    # -- Service status (tollbooth.tools.status) ------------------------
 
-    @tool
-    async def service_status() -> dict[str, Any]:
-        """Check the health and configuration of this service. Free."""
-        import os
-        # Trigger lazy init so the field reflects whether the vault CAN
-        # be opened (config present + reachable), not whether some prior
-        # tool happened to touch it. ``rt.vault()`` raises on missing
-        # NEON_DATABASE_URL or unreachable backend; we catch and report
-        # false so service_status stays a non-failing diagnostic.
-        vault_ok = False
-        try:
-            v = await rt.vault()
-            vault_ok = v is not None
-        except Exception:  # noqa: BLE001
-            vault_ok = rt._vault is not None
-        # Trigger late-attach of credential vault if courier exists without one
-        try:
-            c = await rt.courier()
-            courier_ok = (c is not None
-                          and hasattr(c, '_exchange')
-                          and c._exchange._credential_vault is not None)
-        except Exception:  # noqa: BLE001
-            courier_ok = False
+    status.register(mcp, rt, tool, slug=slug, service_name=service_name, service_version=service_version)
 
-        wheel_version = "unknown"
-        try:
-            import importlib.metadata
-            wheel_version = importlib.metadata.version("tollbooth-dpyc")
-        except Exception:
-            logger.debug("wheel version lookup failed", exc_info=True)
+    # -- Request echo (tollbooth.tools.request_echo) --------------------
 
-        # Operator npub: None signals "couldn't resolve" so the assembler can
-        # distinguish that from a resolved-but-empty value (still fingerprinted).
-        try:
-            op_npub: str | None = rt.operator_npub()
-        except Exception:  # noqa: BLE001
-            op_npub = None
-
-        # Only servers that opted into the claim-check async-job path report
-        # background-task diagnostics; the rest omit async_jobs/durable_jobs so
-        # an idle subsystem never reads as a live, denial-capable one.
-        uses_async = rt.uses_async_jobs()
-
-        from tollbooth.tools.status import build_service_status
-        status = build_service_status(
-            service=service_name or slug,
-            slug=slug,
-            version=service_version,
-            tollbooth_version=wheel_version,
-            vault_ok=vault_ok,
-            courier_ok=courier_ok,
-            operator_npub=op_npub,
-            process_id=os.getpid(),
-            env=os.environ,
-            include_async_jobs=uses_async,
-        )
-        # What a patron must supply beyond npub proof (oauth / secure_courier /
-        # none). Free and unauthenticated so an agent can answer "do I need
-        # credentials here?" before proving anything.
-        status["patron_auth"] = rt.patron_auth_block()
-        if rt._ots_enabled:
-            status["notarization"] = rt.notarization_status()
-        # How many calls since this process started still carried their proof
-        # in a tool argument rather than on the connection.
-        # Durable long-runner diagnostics: the non-secret key_id names the
-        # operator's Prefect Secret block (dpyc-closure-key-<key_id>), and
-        # whether a detached executor is currently installed. Helps an operator
-        # provision the matching block without guessing. Gated on uses_async so
-        # a server with no background jobs never advertises a detached executor.
-        if op_npub and uses_async:
-            from tollbooth.async_executor import InProcessExecutor
-
-            status["durable_jobs"] = {
-                "modal_app": getattr(rt._async_executor, "_app_name", None),
-                "detached_executor_active": not isinstance(
-                    rt._async_executor, InProcessExecutor
-                ),
-                "detached_executor_resolved": rt._async_executor_resolved,
-                "detached_executor_error": rt._async_executor_error,
-                # `detached_executor_active` says an executor is INSTALLED, not
-                # that it works. An installed executor holding a dead credential
-                # reports active while every dispatch falls back in-process —
-                # which is indistinguishable from healthy unless the last
-                # dispatch outcome is published too.
-                "last_dispatch_error": rt._async_dispatch_error,
-                "dispatching": (
-                    not isinstance(rt._async_executor, InProcessExecutor)
-                    and rt._async_dispatch_error is None
-                ),
-            }
-        return status
-
-    @tool
-    async def held_identities() -> dict[str, Any]:
-        """List the npubs this connection holds, with when each proof expires. Free.
-
-        A connection that authenticates with a holder bearer keeps every npub
-        proven through it; a paid call then needs only `npub`. Nothing secret
-        is returned.
-
-        ``peer_of`` lists the patrons who let one of those npubs see their
-        account and pay for them (``request_peer_grant``).
-        """
-        from tollbooth.holder_auth import current_holder
-
-        holder = current_holder() if rt.holder_auth_enabled else None
-        if holder is None:
-            return {
-                "success": True,
-                "holder": False,
-                "identities": [],
-                "message": (
-                    "This connection is no holder: it proves an npub only by "
-                    "signing each request with that npub's key."
-                ),
-            }
-        try:
-            identities = await (await rt.holder_store()).holdings(holder)
-        except Exception as exc:  # noqa: BLE001 — never surface the SQL
-            logger.warning("holder wallet unavailable: %s", type(exc).__name__)
-            return _holder_store_unavailable()
-        result: dict[str, Any] = {"success": True, "holder": True, "identities": identities}
-        # The patrons who let one of these npubs see and fund their account.
-        # Extra news, so a store that cannot answer leaves it out.
-        try:
-            store = await rt.peer_grant_store()
-            result["peer_of"] = [
-                {**grant, "peer_npub": held["npub"]}
-                for held in identities
-                for grant in await store.patrons_of(held["npub"])
-            ]
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("peer grants unavailable: %s", type(exc).__name__)
-        return result
-
-    @tool
-    async def request_echo() -> dict[str, Any]:
-        """Echo what the client sent with this request. Free.
-
-        Reports the URL path and query, the headers, the cookies and the MCP
-        request ``_meta``. Values are SHA-256 fingerprints, so nothing a client
-        sends is repeated back; equal fingerprints mean equal values. Call it
-        from two conversations and compare: a value that stays the same within
-        one and changes between them identifies the conversation.
-        """
-        import os
-
-        from fastmcp.server.dependencies import get_context, get_http_request
-
-        from tollbooth.tools.request_echo import build_request_echo
-
-        method, path = "", ""
-        query: list[tuple[str, str]] = []
-        headers: list[tuple[str, str]] = []
-        cookies: dict[str, str] = {}
-        try:
-            request = get_http_request()
-            method, path = request.method, request.url.path
-            query = list(request.query_params.multi_items())
-            headers = list(request.headers.items())
-            cookies = dict(request.cookies)
-        except RuntimeError:
-            pass  # not an HTTP transport — nothing to echo but _meta
-
-        meta: dict[str, Any] | None = None
-        client_info: dict[str, Any] | None = None
-        try:
-            ctx = get_context()
-            rc = ctx.request_context
-            if rc is not None and rc.meta is not None:
-                meta = _as_plain_dict(rc.meta)
-            params = getattr(ctx.session, "client_params", None)
-            if params is not None and params.clientInfo is not None:
-                client_info = _as_plain_dict(params.clientInfo)
-        except (RuntimeError, AttributeError):
-            logger.debug("request_echo: no MCP request context", exc_info=True)
-
-        return build_request_echo(
-            method=method,
-            path=path,
-            query=query,
-            headers=headers,
-            cookies=cookies,
-            meta=meta,
-            client_info=client_info,
-            process_id=os.getpid(),
-        )
+    request_echo.register(mcp, rt, tool)
 
     # -- Onboarding and session status (tollbooth.tools.session) -------
 
