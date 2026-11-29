@@ -4683,6 +4683,7 @@ def register_standard_tools(
     """
     from tollbooth.slug_tools import make_slug_tool
     from tollbooth.tools import (
+        adoption,
         constraints,
         coupons,
         courier,
@@ -4692,22 +4693,18 @@ def register_standard_tools(
         nostr_profile,
         notarization,
         oauth,
+        oracle,
         peer,
+        pricing,
         proof,
         properties,
         report_issue,
         request_echo,
+        schema,
         session,
         status,
     )
     tool = make_slug_tool(mcp, slug, rt.identity_for)
-    # Oracle-delegated tools live under the operator's namespace too —
-    # e.g. `schwab_oracle_about` rather than a bare `oracle_about`. This
-    # keeps every wire-exposed name under a single slug per operator so
-    # downstream clients can derive the slug unambiguously.
-    oracle_tool = make_slug_tool(
-        mcp, f"{slug}_oracle", lambda name: rt.identity_for(f"oracle_{name}"),
-    )
     rt._slug = slug
     # Keep refs so the runtime can synthesize/remove dynamic tools later
     # (register_dynamic_tool / unregister_dynamic_tool).
@@ -4779,47 +4776,9 @@ def register_standard_tools(
 
     peer.register(mcp, rt, tool, service_name=service_name)
 
-    # -- Oracle delegation (oracle_ namespace) ----------------------------
+    # -- Oracle delegation, <slug>_oracle_ (tollbooth.tools.oracle) ------
 
-    @oracle_tool
-    async def how_to_join() -> dict[str, Any]:
-        """Get DPYC onboarding instructions from the Oracle. Free."""
-        return await _call_oracle("how_to_join")
-
-    @oracle_tool
-    async def get_tax_rate() -> dict[str, Any]:
-        """Get the current DPYC certification tax rate. Free."""
-        return await _call_oracle("get_tax_rate")
-
-    @oracle_tool
-    async def lookup_member(npub: str) -> dict[str, Any]:
-        """Look up a DPYC community member by npub. Free.
-
-        Args:
-            npub: The Nostr public key (npub1...) of the member to look up.
-        """
-        return await _call_oracle("lookup_member", {"npub": npub})
-
-    @oracle_tool
-    async def about() -> dict[str, Any]:
-        """Describe the DPYC ecosystem via the Oracle. Free."""
-        return await _call_oracle("about")
-
-    @oracle_tool
-    async def network_advisory() -> dict[str, Any]:
-        """Get active network advisories from the Oracle. Free."""
-        return await _call_oracle("network_advisory")
-
-    @oracle_tool
-    async def lightning_wallets() -> dict[str, Any]:
-        """Lightning wallets a newcomer can install to pay an invoice. Free.
-
-        Each comes with its App Store, Google Play and web links, a one-line
-        description, whether it holds the keys for you and whether it can buy
-        bitcoin in the app; the network's pick first, the rest ranked by a
-        live web search when the Oracle has one.
-        """
-        return await _call_oracle("lightning_wallets")
+    oracle.register(mcp, rt, tool, slug=slug)
 
     # -- Authority delegation -------------------------------------------
 
@@ -4842,255 +4801,17 @@ def register_standard_tools(
                 "error": f"Authority balance check failed: {e}",
             }
 
-    # -- Pricing CRUD --------------------------------------------------
+    # -- Pricing model CRUD (tollbooth.tools.pricing) --------------------
 
-    @tool
-    async def get_pricing_model() -> dict[str, Any]:
-        """Get the active pricing model for this operator. Free.
+    pricing.register(mcp, rt, tool, service_name=service_name)
 
-        If no model exists, self-initializes a scaffold with all
-        registered tools at 0 sats.  No economic data from code.
-        """
-        try:
-            vault = await rt.vault()
-            from tollbooth.pricing_store import PricingModelStore
-            store = PricingModelStore(neon_vault=vault)
-            from tollbooth.tools.pricing import get_pricing_model_tool
-            result = await get_pricing_model_tool(store, rt.operator_npub())
+    # -- Adoption by an Authority (tollbooth.tools.adoption) -------------
 
-            # Self-initialize if no model exists in Neon
-            if result.get("model_id") is None and rt._tool_registry:
-                seed = _build_initial_pricing_model(rt, service_name)
-                from tollbooth.tools.pricing import set_pricing_model_tool
-                await set_pricing_model_tool(
-                    store, rt.operator_npub(), seed,
-                )
-                result = await get_pricing_model_tool(
-                    store, rt.operator_npub(),
-                )
+    adoption.register(mcp, rt, tool)
 
-            return result
-        except Exception as e:  # noqa: BLE001
-            return {"status": "error", "error": str(e)}
+    # -- Database schema repair (tollbooth.tools.schema) ------------------
 
-    @tool
-    async def set_pricing_model(model_json: str) -> dict[str, Any]:
-        """Set the active pricing model. RESTRICTED to operator.
-
-        The connection must prove the operator's npub.
-
-        Args:
-            model_json: The complete pricing model as a JSON object; it
-                replaces the active model.
-        """
-        err = await rt.require_caller_proof(rt.operator_npub())
-        if err:
-            return err
-
-        try:
-            vault = await rt.vault()
-            from tollbooth.pricing_store import PricingModelStore
-            store = PricingModelStore(neon_vault=vault)
-            from tollbooth.tools.pricing import set_pricing_model_tool
-            result = await set_pricing_model_tool(
-                store, rt.operator_npub(), model_json,
-            )
-            # Invalidate pricing cache so debit_or_deny sees updated prices
-            if rt._pricing_resolver is not None:
-                rt._pricing_resolver.refresh()
-            return result
-        except Exception as e:  # noqa: BLE001
-            return {"status": "error", "error": str(e)}
-
-    @tool
-    async def reset_pricing_model() -> dict[str, Any]:
-        """Erase all pricing models and restore a viable default.
-
-        Deletes every stored model, then self-initializes a fresh one
-        from the tool registry — all tools at 0 sats with proper UUIDs.
-        Returns the new model.
-
-        RESTRICTED to operator — requires proof (nsec-signed).
-        """
-        err = await rt.require_caller_proof(rt.operator_npub())
-        if err:
-            return err
-        try:
-            vault = await rt.vault()
-            from tollbooth.pricing_store import PricingModelStore
-            store = PricingModelStore(neon_vault=vault)
-
-            # Erase
-            await store.reset_all_models(rt.operator_npub())
-
-            # Restore default
-            if rt._tool_registry:
-                seed = _build_initial_pricing_model(rt, service_name)
-                from tollbooth.tools.pricing import set_pricing_model_tool
-                await set_pricing_model_tool(
-                    store, rt.operator_npub(), seed,
-                )
-
-            # Invalidate pricing cache
-            if rt._pricing_resolver is not None:
-                rt._pricing_resolver.refresh()
-
-            # Return the fresh model
-            from tollbooth.tools.pricing import get_pricing_model_tool
-            return await get_pricing_model_tool(store, rt.operator_npub())
-        except Exception as e:  # noqa: BLE001
-            return {"success": False, "error": str(e)}
-
-    async def _remote_authority_call(
-        authority_npub: str, tool_suffix: str, args: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Resolve a chosen Authority's MCP URL from the registry and call a
-        tool on it MCP-to-MCP, matching by name suffix (slug-independent).
-
-        Returns the remote tool's structured dict, or raises on failure.
-        """
-        from tollbooth.mcp_client import service_client
-        from tollbooth.oracle_client import default_oracle_client
-
-        service = await default_oracle_client().resolve_service(npub=authority_npub)
-        if not service or not service.get("url"):
-            raise RuntimeError(
-                f"Authority {authority_npub[:16]}... has no service URL in the registry."
-            )
-        url = service["url"]
-
-        # Signed by this operator's key: the Authority acts on what it knows
-        # this operator asked.
-        async with service_client(url, rt._get_nsec()) as client:
-            tools = await client.list_tools()
-            name = next(
-                (t.name for t in tools if t.name.endswith(tool_suffix)), None
-            )
-            if name is None:
-                raise RuntimeError(
-                    f"Authority at {url} exposes no '*{tool_suffix}' tool."
-                )
-            result = await client.call_tool(name, args)
-
-        data = getattr(result, "data", None)
-        if isinstance(data, dict):
-            return data
-        import json as _json
-        for block in getattr(result, "content", []) or []:
-            text = getattr(block, "text", None)
-            if text:
-                try:
-                    return _json.loads(text)
-                except (ValueError, TypeError):
-                    return {"raw": text}
-        return {}
-
-    @tool
-    async def request_adoption(
-        authority_npub: str, service_url: str = "", display_name: str = "", note: str = "",
-    ) -> dict[str, Any]:
-        """Ask a chosen Authority to adopt this operator (deferred courtship).
-
-        RESTRICTED to the operator — the request must be signed with this
-        operator's key. Resolves the Authority's MCP endpoint from the
-        community registry and delivers the request MCP-to-MCP on a
-        connection this operator signs. The Authority
-        records it as pending; its owner approves on their own time. Poll
-        ``adoption_status`` for progress; the operator flips to ``ready``
-        once the Authority provisions it.
-
-        Args:
-            authority_npub: npub of the Authority to request adoption from.
-            service_url: this operator's MCP endpoint (advertised to the Authority).
-            display_name: this operator's name for the community roster.
-            note: optional message for the Authority owner.
-        """
-        # Only the operator's own key may ask. Never a grant: checking one
-        # needs the vault, and an un-adopted orphan has no vault yet;
-        # bootstrapping it is precisely what adoption provisions.
-        from tollbooth.holder_auth import signed_npub
-        if signed_npub() != rt.operator_npub():
-            return {
-                "success": False,
-                "error": "Only the operator can request adoption — sign the request with its key.",
-            }
-        if not authority_npub.startswith("npub1"):
-            return {"success": False, "error": "authority_npub must be a valid npub1..."}
-        try:
-            result = await _remote_authority_call(
-                authority_npub,
-                "receive_adoption_request",
-                {
-                    "operator_npub": rt.operator_npub(), "service_url": service_url,
-                    "display_name": display_name, "note": note,
-                },
-            )
-        except Exception as exc:  # noqa: BLE001
-            return {"success": False, "error": f"Could not reach the Authority: {exc}"}
-        result.setdefault("authority_npub", authority_npub)
-        return result
-
-    @tool
-    async def adoption_status(authority_npub: str) -> dict[str, Any]:
-        """Check this operator's adoption-request status at a chosen Authority.
-
-        Free. Polls the Authority MCP-to-MCP for the status of this operator's
-        request (pending / rejected / provisioned / closed).
-
-        Args:
-            authority_npub: The npub of the Authority the request was sent to.
-        """
-        if not authority_npub.startswith("npub1"):
-            return {"success": False, "error": "authority_npub must be a valid npub1..."}
-        try:
-            return await _remote_authority_call(
-                authority_npub,
-                "get_adoption_status",
-                {"operator_npub": rt.operator_npub()},
-            )
-        except Exception as exc:  # noqa: BLE001
-            return {"success": False, "error": f"Could not reach the Authority: {exc}"}
-
-    @tool
-    async def restore_neon_schema() -> dict[str, Any]:
-        """Prepare this operator's database schema again, ignoring the breadcrumb.
-
-        Diagnostic / recovery tool for when Neon keeps answering 4xx and the
-        operator suspects a table or grant is missing. Every statement is
-        idempotent, so a clean re-run is harmless; the breadcrumb is rewritten
-        at the end. Returns one step per concern, with Neon's own error text
-        inline for any that failed.
-
-        RESTRICTED to operator — requires proof (nsec-signed).
-        """
-        err = await rt.require_caller_proof(rt.operator_npub())
-        if err:
-            return err
-
-        try:
-            vault = await rt.vault()
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "success": False,
-                "error_type": type(exc).__name__,
-                "error": f"Could not open vault: {exc}",
-            }
-
-        from tollbooth.vaults.schema import SchemaPrepError, prepare_schema
-        try:
-            steps = await prepare_schema(vault, force=True)
-        except SchemaPrepError as exc:
-            steps = exc.steps
-        all_ok = bool(steps) and all(s.get("ok") for s in steps)
-        return {
-            "success": all_ok,
-            "steps": steps,
-            "message": (
-                "Schema setup re-run completed cleanly."
-                if all_ok else
-                "Some schema steps failed — see steps[] for per-step error messages."
-            ),
-        }
+    schema.register(mcp, rt, tool)
 
     # -- Canonical-identity introspection (tollbooth.tools.identities) --------
 
@@ -5166,25 +4887,3 @@ def register_standard_tools(
         logger.debug("Could not append DPYC agent guidance to MCP instructions")
 
     return tool
-
-
-# ======================================================================
-# Oracle delegation helper
-# ======================================================================
-
-
-async def _call_oracle(
-    tool_name: str,
-    args: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Call an Oracle tool via MCP-to-MCP against the SDK's fixed Oracle anchor.
-
-    No registry lookup to find the Oracle — its endpoint is the one coordinate
-    an operator knows a priori (``DPYC_ORACLE_MCP_URL``).
-    """
-    from tollbooth.oracle_client import OracleClientError, default_oracle_client
-
-    try:
-        return await default_oracle_client().call_tool(tool_name, args or {})
-    except OracleClientError as e:
-        return {"success": False, "error": f"Oracle delegation failed: {e}"}
