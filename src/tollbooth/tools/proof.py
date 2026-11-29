@@ -7,7 +7,8 @@ nonce-scoped drain loop) plus the proven-npub cache — §2-sensitive identity
 code, so the move is behavior-preserving: ``resolve_npub`` became
 ``rt.resolve_npub`` and the ``_PROOF_SERVICE`` closure local became the module
 constant below; nothing else changed. The drain loop is pinned by
-``tests/test_proof_tools_characterization.py``.
+``tests/test_proof_tools_characterization.py``. ``register`` (at the bottom)
+puts the three tools on the wire around these bodies.
 """
 
 from __future__ import annotations
@@ -16,12 +17,16 @@ import asyncio
 import hashlib
 import logging
 import time as _time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.constants import ErrorCode as _EC_MODULE
 from tollbooth.nostr_credentials import CourierChannelBusy, CourierUnreachableError
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 _EC_UNREACHABLE = _EC_MODULE.COURIER_RELAY_UNREACHABLE
 
@@ -912,3 +917,114 @@ async def check_proof_status_tool(rt: Any, patron_npub: str) -> dict[str, Any]:
         "jti": claims["jti"],
         "message": "This connection holds the npub; paid calls need only npub.",
     }
+
+
+def register(
+    mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any], *, service_name: str,
+) -> None:
+    """Register the npub ownership proof tools.
+
+    They ride the Secure Courier (open_channel / receive), so relay alignment,
+    vault-first lookup and DM decryption all come for free.
+    """
+
+    @tool
+    async def request_npub_proof(
+        patron_npub: str = "",
+        reason: str = "",
+        verify_at: str = "",
+    ) -> dict[str, Any]:
+        """Request npub ownership proof from a patron via Nostr DM.
+
+        This is the npub-OWNERSHIP-PROOF flow — use it when a call returns
+        ``proof_required``. It proves the caller controls an npub; it does
+        NOT deliver any service secret. To hand an operator its API keys or
+        OAuth secrets, use ``request_credential_channel`` instead.
+
+        Sends a challenge DM that the patron must sign and reply to
+        using their Nostr client. **This is a human-in-the-loop flow.**
+
+        After calling this tool, STOP and tell the user to check their
+        Nostr client and reply to the challenge. Wait for the user to
+        confirm they have replied before calling ``receive_npub_proof``.
+        Do NOT poll or retry — each ``receive_npub_proof`` call
+        destructively drains the relay mailbox.
+
+        **Returns** a ``nonce`` — the one-time challenge phrase shown in the
+        DM. Pass it to ``receive_npub_proof`` to collect the reply. It names
+        the reply; on its own it authorizes nothing.
+
+        **Lifecycle:** ``receive_npub_proof`` puts the npub into this
+        connection's wallet until the duration the patron named in their
+        reply. When it expires, call ``request_npub_proof`` again for a fresh
+        challenge, then wait for the user, then call ``receive_npub_proof``.
+
+        Free.
+
+        Args:
+            patron_npub: Required. The patron's npub to request proof from.
+            reason: Optional. A human-readable purpose for the request
+                ("I'm working on your request XYZ and need the Operator to do
+                ABC for you"). Signed into the provenance attestation and shown
+                in the DM, so the recipient sees *why* they are being asked —
+                especially useful when the signer is unknown to them.
+            verify_at: Optional. A free-form statement of WHERE you (the
+                initiating agent) already showed this proof's one-time code to
+                the user — a URL, or "your Claude.ai conversation", "the Grok
+                session". The OAuth 2.0 Device Grant ``verification_uri``,
+                generalized: the user approves only if the code in the DM matches
+                the one you displayed there, so an unsolicited request they've
+                never seen is refused. Signed into the attestation.
+        """
+        return await request_npub_proof_tool(
+            rt, patron_npub, service_name=service_name,
+            reason=reason or None,
+            verify_at=verify_at or None,
+        )
+
+    @tool
+    async def receive_npub_proof(
+        patron_npub: str = "",
+        nonce: str = "",
+    ) -> dict[str, Any]:
+        """Receive npub ownership confirmation from a patron.
+
+        Completes the npub-OWNERSHIP-PROOF flow (the credential-delivery
+        counterpart is ``receive_credentials``). Call it on an OAuth (holder)
+        connection: the proven npub goes into that connection's wallet, and
+        every later call on it names only the npub.
+
+        **Call this only after the user confirms they have replied.**
+        Deterministic, one-shot retrieval: name the response with
+        ``(patron_npub, nonce)`` — the ``nonce`` being the value returned by
+        ``request_npub_proof``. The tool drains ONLY the pinned rendezvous
+        relay that challenge was published on, stopping at the DM whose
+        phrase matches. Mismatched DMs are deleted and NACK'd (without
+        revealing the expected phrase). If called before the user replies,
+        their message will never be found. Do NOT poll, loop, or retry.
+
+        The signed DM itself proves npub ownership (the patron's nsec signed
+        it). Free.
+
+        Args:
+            patron_npub: Required. The patron's npub to receive proof from.
+            nonce: Required. The phrase ``request_npub_proof`` returned.
+        """
+        return await receive_npub_proof_tool(rt, patron_npub, nonce)
+
+    @tool
+    async def check_proof_status(patron_npub: str = "") -> dict[str, Any]:
+        """Check whether this connection proves an npub, and until when.
+
+        Mirrors ``check_oauth_status`` for the npub-proof flow: a calling
+        agent can ask "will my next paid call be accepted?" before burning
+        credits on a guaranteed failure. A request signed by the npub's key
+        always proves it; a holder connection proves it while the grant its
+        wallet holds is unexpired and unrevoked.
+
+        Free, no side effects — touches no relay.
+
+        Args:
+            patron_npub: Required. The patron's npub (npub1...).
+        """
+        return await check_proof_status_tool(rt, patron_npub)

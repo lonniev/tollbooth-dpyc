@@ -4692,12 +4692,15 @@ def register_standard_tools(
     from tollbooth.tools import (
         constraints,
         coupons,
+        courier,
         credentials,
         credits,
         identities,
         nostr_profile,
         notarization,
         oauth,
+        peer,
+        proof,
         properties,
         report_issue,
         session,
@@ -4939,145 +4942,9 @@ def register_standard_tools(
 
     session.register(mcp, rt, tool)
 
-    # -- Secure Courier ------------------------------------------------
+    # -- Secure Courier (tollbooth.tools.courier) -----------------------
 
-    @tool
-    async def request_credential_channel(
-        sender_npub: str = "",
-        service: str = "",
-    ) -> dict[str, Any]:
-        """Open a Secure Courier channel for credential delivery.
-
-        This is the CREDENTIAL-DELIVERY flow — use it to hand over a service
-        secret (API keys, tokens). To merely prove you control an npub (the
-        usual answer to a ``proof_required`` error), use ``request_npub_proof``
-        instead. Note: dynamic/OAuth2 services (e.g. Schwab) need NO couriered
-        secret — check ``service_status`` first.
-
-        Sends a welcome DM with a credential template. The recipient
-        must read the DM in their Nostr client, fill in the fields,
-        and reply manually. **This is a human-in-the-loop flow.**
-
-        After calling this tool, STOP and tell the user what to do.
-        Wait for the user to confirm they have replied before calling
-        ``receive_credentials``. Do NOT poll or retry — each
-        ``receive_credentials`` call destructively drains the relay
-        mailbox.
-
-        Args:
-            sender_npub: Required. The npub to send the template to.
-            service: Required. The credential service name (e.g.,
-                from get_operator_onboarding_status or get_patron_onboarding_status).
-        Free.
-        """
-        from tollbooth.tools.courier import request_credential_channel_tool
-        return await request_credential_channel_tool(rt, sender_npub, service)
-
-    @tool
-    async def receive_credentials(
-        sender_npub: str = "",
-        service: str = "",
-        nonce: str = "",
-    ) -> dict[str, Any]:
-        """Pick up credentials from the Secure Courier.
-
-        Completes the CREDENTIAL-DELIVERY flow (the ownership-proof
-        counterpart is ``receive_npub_proof``).
-
-        **Call this only after the user confirms they have replied.**
-        Deterministic, one-shot retrieval: name the response you want with
-        ``(sender_npub, service, nonce)`` and the tool drains ONLY the
-        rendezvous relay that channel was pinned to. Every popped DM with the
-        wrong session phrase is deleted and its sender is NACK'd; the first DM
-        with the matching phrase is accepted (ACK'd) and the scan stops. If
-        none match, the queue is drained and a ``courier_not_found`` result is
-        returned. Do NOT poll, loop, or retry.
-
-        On success, the payment processor client is reinitialized from the
-        new credentials — no server restart needed.
-
-        Args:
-            sender_npub: Required. The npub that sent the credentials.
-            service: Required. The credential service name (must match
-                the service used in request_credential_channel).
-            nonce: Required. The session phrase request_credential_channel
-                returned (and the welcome DM shows); it names the reply to
-                collect.
-        Free.
-        """
-        from tollbooth.tools.courier import receive_credentials_tool
-        return await receive_credentials_tool(
-            rt, sender_npub, service, nonce,
-            service_name=service_name, slug=slug,
-        )
-
-    @tool
-    async def forget_credentials(
-        service: str,
-        npub: str,
-    ) -> dict[str, Any]:
-        """Delete vaulted credentials for a specific service and npub.
-
-        For operator credentials, pass the operator's own npub. For patron
-        credentials, pass the patron's npub. Always requires proof of
-        npub ownership — a deletion is as destructive as a write.
-
-        Args:
-            service: The credential service to forget.
-            npub: The Nostr public key (npub1...) whose credentials to forget.
-        Free.
-        """
-        from tollbooth.tools.courier import forget_credentials_tool
-        return await forget_credentials_tool(rt, service, npub)
-
-    # -- Patron credential tools (only if patron template is set) ------
-
-    if rt._patron_credential_template is not None:
-        @tool
-        async def request_patron_credentials(
-            sender_npub: str = "",
-        ) -> dict[str, Any]:
-            """Open a Secure Courier channel for patron credential delivery.
-
-            Sends a welcome DM with a credential template to the patron.
-            Free.
-
-            Args:
-                sender_npub: The patron's Nostr public key (npub1...); the
-                    welcome DM goes to this npub.
-            """
-            from tollbooth.tools.courier import request_patron_credentials_tool
-            return await request_patron_credentials_tool(rt, sender_npub)
-
-        @tool
-        async def receive_patron_credentials(
-            sender_npub: str = "",
-            nonce: str = "",
-        ) -> dict[str, Any]:
-            """Pick up patron credentials from the Secure Courier.
-
-            Deterministic, one-shot retrieval: name the response with
-            ``(sender_npub, nonce)`` and the tool drains ONLY the pinned
-            rendezvous relay for that channel, stopping at the matching DM.
-            Do NOT poll or retry.
-            Free.
-
-            Args:
-                sender_npub: The patron's Nostr public key (npub1...) that sent
-                    the credential reply.
-                nonce: The session phrase from the welcome DM; it names
-                    the reply to collect.
-            """
-            from tollbooth.tools.courier import receive_patron_credentials_tool
-            return await receive_patron_credentials_tool(
-                rt, sender_npub, nonce,
-            )
-
-    # Prune registry entries for conditionally-skipped tools so they
-    # don't appear in the pricing model or mismatch detection.
-    if rt._patron_credential_template is None:
-        for cap in ("request_patron_credentials", "receive_patron_credentials"):
-            rt._tool_registry.pop(capability_uuid(cap), None)
+    courier.register(mcp, rt, tool, slug=slug, service_name=service_name)
 
     # -- Field-level credential CRUD (tollbooth.tools.credentials) -----------
 
@@ -5091,191 +4958,13 @@ def register_standard_tools(
 
     oauth.register(mcp, rt, tool)
 
-    # -- Npub ownership proof tools ----------------------------------------
-    #
-    # Uses Secure Courier infrastructure (open_channel / receive) so relay
-    # alignment, vault-first lookup, and DM decryption all come for free.
-    # Tool bodies live in tollbooth.tools.proof (PROOF_SERVICE constant there).
+    # -- Npub ownership proof (tollbooth.tools.proof) ---------------------
 
-    @tool
-    async def request_npub_proof(
-        patron_npub: str = "",
-        reason: str = "",
-        verify_at: str = "",
-    ) -> dict[str, Any]:
-        """Request npub ownership proof from a patron via Nostr DM.
+    proof.register(mcp, rt, tool, service_name=service_name)
 
-        This is the npub-OWNERSHIP-PROOF flow — use it when a call returns
-        ``proof_required``. It proves the caller controls an npub; it does
-        NOT deliver any service secret. To hand an operator its API keys or
-        OAuth secrets, use ``request_credential_channel`` instead.
+    # -- Peer grants (tollbooth.tools.peer) -------------------------------
 
-        Sends a challenge DM that the patron must sign and reply to
-        using their Nostr client. **This is a human-in-the-loop flow.**
-
-        After calling this tool, STOP and tell the user to check their
-        Nostr client and reply to the challenge. Wait for the user to
-        confirm they have replied before calling ``receive_npub_proof``.
-        Do NOT poll or retry — each ``receive_npub_proof`` call
-        destructively drains the relay mailbox.
-
-        **Returns** a ``nonce`` — the one-time challenge phrase shown in the
-        DM. Pass it to ``receive_npub_proof`` to collect the reply. It names
-        the reply; on its own it authorizes nothing.
-
-        **Lifecycle:** ``receive_npub_proof`` puts the npub into this
-        connection's wallet until the duration the patron named in their
-        reply. When it expires, call ``request_npub_proof`` again for a fresh
-        challenge, then wait for the user, then call ``receive_npub_proof``.
-
-        Free.
-
-        Args:
-            patron_npub: Required. The patron's npub to request proof from.
-            reason: Optional. A human-readable purpose for the request
-                ("I'm working on your request XYZ and need the Operator to do
-                ABC for you"). Signed into the provenance attestation and shown
-                in the DM, so the recipient sees *why* they are being asked —
-                especially useful when the signer is unknown to them.
-            verify_at: Optional. A free-form statement of WHERE you (the
-                initiating agent) already showed this proof's one-time code to
-                the user — a URL, or "your Claude.ai conversation", "the Grok
-                session". The OAuth 2.0 Device Grant ``verification_uri``,
-                generalized: the user approves only if the code in the DM matches
-                the one you displayed there, so an unsolicited request they've
-                never seen is refused. Signed into the attestation.
-        """
-        from tollbooth.tools.proof import request_npub_proof_tool
-        return await request_npub_proof_tool(
-            rt, patron_npub, service_name=service_name,
-            reason=reason or None,
-            verify_at=verify_at or None,
-        )
-
-    @tool
-    async def receive_npub_proof(
-        patron_npub: str = "",
-        nonce: str = "",
-    ) -> dict[str, Any]:
-        """Receive npub ownership confirmation from a patron.
-
-        Completes the npub-OWNERSHIP-PROOF flow (the credential-delivery
-        counterpart is ``receive_credentials``). Call it on an OAuth (holder)
-        connection: the proven npub goes into that connection's wallet, and
-        every later call on it names only the npub.
-
-        **Call this only after the user confirms they have replied.**
-        Deterministic, one-shot retrieval: name the response with
-        ``(patron_npub, nonce)`` — the ``nonce`` being the value returned by
-        ``request_npub_proof``. The tool drains ONLY the pinned rendezvous
-        relay that challenge was published on, stopping at the DM whose
-        phrase matches. Mismatched DMs are deleted and NACK'd (without
-        revealing the expected phrase). If called before the user replies,
-        their message will never be found. Do NOT poll, loop, or retry.
-
-        The signed DM itself proves npub ownership (the patron's nsec signed
-        it). Free.
-
-        Args:
-            patron_npub: Required. The patron's npub to receive proof from.
-            nonce: Required. The phrase ``request_npub_proof`` returned.
-        """
-        from tollbooth.tools.proof import receive_npub_proof_tool
-        return await receive_npub_proof_tool(rt, patron_npub, nonce)
-
-    @tool
-    async def check_proof_status(patron_npub: str = "") -> dict[str, Any]:
-        """Check whether this connection proves an npub, and until when.
-
-        Mirrors ``check_oauth_status`` for the npub-proof flow: a calling
-        agent can ask "will my next paid call be accepted?" before burning
-        credits on a guaranteed failure. A request signed by the npub's key
-        always proves it; a holder connection proves it while the grant its
-        wallet holds is unexpired and unrevoked.
-
-        Free, no side effects — touches no relay.
-
-        Args:
-            patron_npub: Required. The patron's npub (npub1...).
-        """
-        from tollbooth.tools.proof import check_proof_status_tool
-        return await check_proof_status_tool(rt, patron_npub)
-
-    # -- Peer grant tools --------------------------------------------------
-    #
-    # A patron lets another npub (a Parent, a Supervisor) see their account
-    # here and pay for them. Bodies live in tollbooth.tools.peer.
-
-    @tool
-    async def request_peer_grant(patron_npub: str = "", peer_npub: str = "") -> dict[str, Any]:
-        """Start a peer grant (sponsorship): a peer sees a patron's account and pays for them.
-
-        Either party starts it. The caller proves one of the two npubs and the
-        other gets an approval DM: a peer offers to sponsor the patron, or the
-        patron asks the peer to sponsor them. Once approved, the peer may call
-        ``check_balance``, ``account_statement``, ``purchase_credits`` and
-        ``check_payment`` for the patron — never spend their balance.
-
-        **Human-in-the-loop:** after calling this, STOP and wait for the user
-        to confirm the other party replied, then call ``receive_peer_grant`` once.
-
-        Free.
-
-        Args:
-            patron_npub: Required. The patron whose account the peer would see.
-            peer_npub: Required. The peer (sponsor). This connection proves one of the two.
-        """
-        from tollbooth.tools.peer import request_peer_grant_tool
-        return await request_peer_grant_tool(
-            rt, patron_npub, peer_npub, service_name=service_name,
-        )
-
-    @tool
-    async def receive_peer_grant(
-        patron_npub: str = "", peer_npub: str = "", nonce: str = "",
-    ) -> dict[str, Any]:
-        """Collect the other party's approval and record the peer grant.
-
-        **Call this only after the user confirms the other party replied.** It
-        drains only the pinned relay, once. The caller proves the same npub it
-        proved for ``request_peer_grant``. The grant lasts as long as the
-        approver chose in their reply (30 days by default, at most 90). Free.
-
-        Args:
-            patron_npub: Required. The patron whose account the peer would see.
-            peer_npub: Required. The peer (sponsor).
-            nonce: Required. The phrase ``request_peer_grant`` returned.
-        """
-        from tollbooth.tools.peer import receive_peer_grant_tool
-        return await receive_peer_grant_tool(rt, patron_npub, peer_npub, nonce)
-
-    @tool
-    async def list_peer_grants(npub: str = "") -> dict[str, Any]:
-        """List an npub's peer grants here, both ways. Free.
-
-        ``peers``: the npubs it lets see its account and pay for it.
-        ``patrons``: the accounts that let it see theirs and pay for them.
-        Only that npub may list them: the caller must prove ``npub``.
-
-        Args:
-            npub: Required. The npub whose grants to list.
-        """
-        from tollbooth.tools.peer import list_peer_grants_tool
-        return await list_peer_grants_tool(rt, npub)
-
-    @tool
-    async def revoke_peer_grant(npub: str = "", peer_npub: str = "") -> dict[str, Any]:
-        """Withdraw one peer's grant to see and fund a patron's account here. Free.
-
-        The patron may revoke any of their peers, and a peer may drop its own
-        grant. ``forget_credentials`` revokes every peer at once.
-
-        Args:
-            npub: Required. The patron's npub.
-            peer_npub: Required. The peer to revoke.
-        """
-        from tollbooth.tools.peer import revoke_peer_grant_tool
-        return await revoke_peer_grant_tool(rt, npub, peer_npub)
+    peer.register(mcp, rt, tool, service_name=service_name)
 
     # -- Oracle delegation (oracle_ namespace) ----------------------------
 

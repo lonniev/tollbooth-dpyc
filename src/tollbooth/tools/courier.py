@@ -6,15 +6,21 @@ courier.receive / open_channel / forget. §2-sensitive credential flow, so the
 move is behavior-preserving: the only closure variables that became parameters
 are ``service_name`` / ``slug`` (used in receive_credentials' rejection DM).
 Behavior is pinned by tests/test_courier_tools_characterization.py and the
-credential-no-echo (S1) regression test.
+credential-no-echo (S1) regression test. ``register`` (at the bottom) puts
+the courier tools on the wire around these bodies.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.nostr_credentials import CourierChannelBusy
+from tollbooth.tool_identity import capability_uuid
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -331,3 +337,142 @@ async def receive_patron_credentials_tool(
         return result
     except Exception as e:  # noqa: BLE001
         return {"success": False, "error": str(e)}
+
+
+def register(
+    mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any], *, slug: str, service_name: str,
+) -> None:
+    """Register the Secure Courier tools; the patron pair only when ``rt`` has a patron credential template."""
+
+    @tool
+    async def request_credential_channel(
+        sender_npub: str = "",
+        service: str = "",
+    ) -> dict[str, Any]:
+        """Open a Secure Courier channel for credential delivery.
+
+        This is the CREDENTIAL-DELIVERY flow — use it to hand over a service
+        secret (API keys, tokens). To merely prove you control an npub (the
+        usual answer to a ``proof_required`` error), use ``request_npub_proof``
+        instead. Note: dynamic/OAuth2 services (e.g. Schwab) need NO couriered
+        secret — check ``service_status`` first.
+
+        Sends a welcome DM with a credential template. The recipient
+        must read the DM in their Nostr client, fill in the fields,
+        and reply manually. **This is a human-in-the-loop flow.**
+
+        After calling this tool, STOP and tell the user what to do.
+        Wait for the user to confirm they have replied before calling
+        ``receive_credentials``. Do NOT poll or retry — each
+        ``receive_credentials`` call destructively drains the relay
+        mailbox.
+
+        Args:
+            sender_npub: Required. The npub to send the template to.
+            service: Required. The credential service name (e.g.,
+                from get_operator_onboarding_status or get_patron_onboarding_status).
+        Free.
+        """
+        return await request_credential_channel_tool(rt, sender_npub, service)
+
+    @tool
+    async def receive_credentials(
+        sender_npub: str = "",
+        service: str = "",
+        nonce: str = "",
+    ) -> dict[str, Any]:
+        """Pick up credentials from the Secure Courier.
+
+        Completes the CREDENTIAL-DELIVERY flow (the ownership-proof
+        counterpart is ``receive_npub_proof``).
+
+        **Call this only after the user confirms they have replied.**
+        Deterministic, one-shot retrieval: name the response you want with
+        ``(sender_npub, service, nonce)`` and the tool drains ONLY the
+        rendezvous relay that channel was pinned to. Every popped DM with the
+        wrong session phrase is deleted and its sender is NACK'd; the first DM
+        with the matching phrase is accepted (ACK'd) and the scan stops. If
+        none match, the queue is drained and a ``courier_not_found`` result is
+        returned. Do NOT poll, loop, or retry.
+
+        On success, the payment processor client is reinitialized from the
+        new credentials — no server restart needed.
+
+        Args:
+            sender_npub: Required. The npub that sent the credentials.
+            service: Required. The credential service name (must match
+                the service used in request_credential_channel).
+            nonce: Required. The session phrase request_credential_channel
+                returned (and the welcome DM shows); it names the reply to
+                collect.
+        Free.
+        """
+        return await receive_credentials_tool(
+            rt, sender_npub, service, nonce,
+            service_name=service_name, slug=slug,
+        )
+
+    @tool
+    async def forget_credentials(
+        service: str,
+        npub: str,
+    ) -> dict[str, Any]:
+        """Delete vaulted credentials for a specific service and npub.
+
+        For operator credentials, pass the operator's own npub. For patron
+        credentials, pass the patron's npub. Always requires proof of
+        npub ownership — a deletion is as destructive as a write.
+
+        Args:
+            service: The credential service to forget.
+            npub: The Nostr public key (npub1...) whose credentials to forget.
+        Free.
+        """
+        return await forget_credentials_tool(rt, service, npub)
+
+    # -- Patron credential tools (only if patron template is set) ------
+
+    if rt._patron_credential_template is not None:
+        @tool
+        async def request_patron_credentials(
+            sender_npub: str = "",
+        ) -> dict[str, Any]:
+            """Open a Secure Courier channel for patron credential delivery.
+
+            Sends a welcome DM with a credential template to the patron.
+            Free.
+
+            Args:
+                sender_npub: The patron's Nostr public key (npub1...); the
+                    welcome DM goes to this npub.
+            """
+            return await request_patron_credentials_tool(rt, sender_npub)
+
+        @tool
+        async def receive_patron_credentials(
+            sender_npub: str = "",
+            nonce: str = "",
+        ) -> dict[str, Any]:
+            """Pick up patron credentials from the Secure Courier.
+
+            Deterministic, one-shot retrieval: name the response with
+            ``(sender_npub, nonce)`` and the tool drains ONLY the pinned
+            rendezvous relay for that channel, stopping at the matching DM.
+            Do NOT poll or retry.
+            Free.
+
+            Args:
+                sender_npub: The patron's Nostr public key (npub1...) that sent
+                    the credential reply.
+                nonce: The session phrase from the welcome DM; it names
+                    the reply to collect.
+            """
+            return await receive_patron_credentials_tool(
+                rt, sender_npub, nonce,
+            )
+
+    # Prune registry entries for conditionally-skipped tools so they
+    # don't appear in the pricing model or mismatch detection.
+    if rt._patron_credential_template is None:
+        for cap in ("request_patron_credentials", "receive_patron_credentials"):
+            rt._tool_registry.pop(capability_uuid(cap), None)
