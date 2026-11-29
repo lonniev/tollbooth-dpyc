@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from tollbooth.constraints.config import CONSTRAINT_REGISTRY, get_all_schemas
 from tollbooth.pricing_model import PricingModel
+from tollbooth.runtime import _build_initial_pricing_model
+
+if TYPE_CHECKING:
+    from tollbooth.runtime import OperatorRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -246,3 +251,101 @@ async def set_pricing_model_tool(
     except Exception as e:
         logger.exception("Failed to set pricing model for %s", operator)
         return {"status": "error", "error": str(e)}
+
+
+def register(
+    mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any], *, service_name: str,
+) -> None:
+    """Register the operator's pricing-model tools: get, set and reset."""
+
+    @tool
+    async def get_pricing_model() -> dict[str, Any]:
+        """Get the active pricing model for this operator. Free.
+
+        If no model exists, self-initializes a scaffold with all
+        registered tools at 0 sats.  No economic data from code.
+        """
+        try:
+            vault = await rt.vault()
+            from tollbooth.pricing_store import PricingModelStore
+            store = PricingModelStore(neon_vault=vault)
+            result = await get_pricing_model_tool(store, rt.operator_npub())
+
+            # Self-initialize if no model exists in Neon
+            if result.get("model_id") is None and rt._tool_registry:
+                seed = _build_initial_pricing_model(rt, service_name)
+                await set_pricing_model_tool(
+                    store, rt.operator_npub(), seed,
+                )
+                result = await get_pricing_model_tool(
+                    store, rt.operator_npub(),
+                )
+
+            return result
+        except Exception as e:  # noqa: BLE001
+            return {"status": "error", "error": str(e)}
+
+    @tool
+    async def set_pricing_model(model_json: str) -> dict[str, Any]:
+        """Set the active pricing model. RESTRICTED to operator.
+
+        The connection must prove the operator's npub.
+
+        Args:
+            model_json: The complete pricing model as a JSON object; it
+                replaces the active model.
+        """
+        err = await rt.require_caller_proof(rt.operator_npub())
+        if err:
+            return err
+
+        try:
+            vault = await rt.vault()
+            from tollbooth.pricing_store import PricingModelStore
+            store = PricingModelStore(neon_vault=vault)
+            result = await set_pricing_model_tool(
+                store, rt.operator_npub(), model_json,
+            )
+            # Invalidate pricing cache so debit_or_deny sees updated prices
+            if rt._pricing_resolver is not None:
+                rt._pricing_resolver.refresh()
+            return result
+        except Exception as e:  # noqa: BLE001
+            return {"status": "error", "error": str(e)}
+
+    @tool
+    async def reset_pricing_model() -> dict[str, Any]:
+        """Erase all pricing models and restore a viable default.
+
+        Deletes every stored model, then self-initializes a fresh one
+        from the tool registry — all tools at 0 sats with proper UUIDs.
+        Returns the new model.
+
+        RESTRICTED to operator — requires proof (nsec-signed).
+        """
+        err = await rt.require_caller_proof(rt.operator_npub())
+        if err:
+            return err
+        try:
+            vault = await rt.vault()
+            from tollbooth.pricing_store import PricingModelStore
+            store = PricingModelStore(neon_vault=vault)
+
+            # Erase
+            await store.reset_all_models(rt.operator_npub())
+
+            # Restore default
+            if rt._tool_registry:
+                seed = _build_initial_pricing_model(rt, service_name)
+                await set_pricing_model_tool(
+                    store, rt.operator_npub(), seed,
+                )
+
+            # Invalidate pricing cache
+            if rt._pricing_resolver is not None:
+                rt._pricing_resolver.refresh()
+
+            # Return the fresh model
+            return await get_pricing_model_tool(store, rt.operator_npub())
+        except Exception as e:  # noqa: BLE001
+            return {"success": False, "error": str(e)}
