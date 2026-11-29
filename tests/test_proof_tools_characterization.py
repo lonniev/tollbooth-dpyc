@@ -31,6 +31,11 @@ os.environ.setdefault(
 )
 
 PIN = "wss://relay.pinned"
+LINK = (
+    "https://courier.tollbooth-dpyc.com/#v=1&relay=wss%3A%2F%2Frelay.pinned"
+    "&nonce=bold-hawk-42&op=npub1op&to=npub1patron&svc=npub_ownership&exp=1730000000"
+)
+
 
 
 def _delimited(**fields) -> str:
@@ -420,6 +425,7 @@ async def test_request_sends_challenge_and_returns_token(patron):
         _exchange=ex,
         open_channel=AsyncMock(return_value={
             "success": True, "nonce": "bold-hawk-42", "rendezvous_relay": PIN,
+            "courier_url": LINK,
         }),
     )
     rt.store_patron_session = AsyncMock()
@@ -429,7 +435,9 @@ async def test_request_sends_challenge_and_returns_token(patron):
     assert r["success"] is True
     assert r["nonce"] == "bold-hawk-42"
     assert r["rendezvous_relay"] == PIN
+    assert r["courier_url"] == LINK
     assert PIN in r["message"]
+    assert f"Or give the user this link to read and answer it in their browser: {LINK}" in r["message"]
     # opened the channel on the proof service
     assert rt._courier.open_channel.await_args.args[0] == "npub_ownership"
     # bound to the holder that asked, so only it may collect the reply
@@ -455,7 +463,10 @@ async def test_request_greeting_includes_request_timestamp(patron):
     rt.store_patron_session = AsyncMock()
     tools = _register(rt)
 
-    await tools["request_npub_proof"](patron_npub=patron)
+    r = await tools["request_npub_proof"](patron_npub=patron)
+    assert r["success"] is True
+    assert "courier_url" not in r
+    assert "Or give the user this link" not in r["message"]
 
     greeting = rt._courier.open_channel.await_args.kwargs["greeting"]
     assert "Requested:" in greeting
@@ -529,6 +540,7 @@ async def test_a_proof_request_still_open_comes_back_with_its_own_nonce(patron):
             "success": True, "nonce": "bold-hawk-42", "rendezvous_relay": PIN,
             "request_still_open": True, "welcome_dm_sent": False,
             "answerable_until": until,
+            "courier_url": LINK,
         }),
     )
     tools = _register(rt)
@@ -540,8 +552,10 @@ async def test_a_proof_request_still_open_comes_back_with_its_own_nonce(patron):
     assert r["request_still_open"] is True
     assert r["rendezvous_relay"] == PIN
     assert r["answerable_until"] == until
+    assert r["courier_url"] == LINK
     assert "No new DM was sent" in r["message"]
     assert "receive_npub_proof" in r["message"]
+    assert f"Or give the user this link to read and answer it in their browser: {LINK}" in r["message"]
     assert ex.fetched == 0 and ex.popped == []
 
 
