@@ -17,12 +17,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pynostr.key import PrivateKey  # type: ignore[import-untyped]
 
+from tests.fake_btcpay import FakeBTCPayStore, memory_cache
+from tests.test_credit_tools import _TEST_AUTHORITY_NPUB, _test_certificate
 from tollbooth.authority_client import AuthorityCertifyError
 from tollbooth.constants import ErrorCode
 from tollbooth.pricing_model import Expiry
 from tollbooth.runtime import OperatorRuntime, register_standard_tools
-from tests.fake_btcpay import FakeBTCPayStore, memory_cache
-from tests.test_credit_tools import _TEST_AUTHORITY_NPUB, _test_certificate
 
 os.environ.setdefault(
     "TOLLBOOTH_NOSTR_OPERATOR_NSEC",

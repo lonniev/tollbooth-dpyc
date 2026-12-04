@@ -1,0 +1,189 @@
+# L402 top-up: a payable URL for HTTP 402 clients
+
+Design note for the opt-in `register_topup_route` (`tollbooth/tools/topup.py`,
+`tollbooth/l402.py`). Status: **prototype**, not released. The code is the authority;
+every claim below names the function it rests on.
+
+## 1. Problem
+
+Some clients pay for things the HTTP way: a request answers `402 Payment Required`
+with a payment challenge (L402 for Lightning, x402 for stablecoins), the client pays
+and retries with proof. A Tollbooth DPYC™ tool call cannot answer that way. It is a
+JSON-RPC message inside the MCP connection, so the HTTP status belongs to the
+transport. A 402 at that layer just looks like a broken request.
+
+So the tool hands back a **URL**, and a plain GET on that URL is where the 402 lives.
+
+## 2. Hosting: what Horizon actually passes (probed 2026-12-04)
+
+A throwaway `GET /topup` custom route on tollbooth-sample (PR #211, closed), hit on
+its Horizon preview deployment:
+
+| Request | Result |
+|---|---|
+| `GET /topup`, plain or browser-like (`Accept: text/html`, Safari UA), redirects not followed | `402` from our app, with `WWW-Authenticate: L402 …`, `X-Tollbooth-Probe`, `Cache-Control: no-store` intact. No redirect, no auth, no injected header beyond `horizon-*`, `via`, `x-amz-cf-*`. |
+| `HEAD /topup` | `405` from Horizon's gateway (`allow: DELETE, GET, PATCH, OPTIONS, PUT, POST`, no `horizon-request-id`). It never reaches the app. |
+| unknown path | `404` from the app's own router (production too). |
+
+So the route can live on Horizon. No Cloudflare Worker is needed in front. The
+header note in `tollbooth-oauth2-collector/server.py` ("Horizon only proxies `/mcp/`
+traffic… browser GET redirects… cannot reach custom_route endpoints") is **stale**
+for GET custom routes. That repo's OAuth-callback Worker should be re-tested before
+anyone relies on that either way. HEAD being blocked does not matter: L402 clients
+GET.
+
+Holder auth (`HolderAuthProvider`) guards `/mcp` only. FastMCP's `http_app` wraps the MCP
+endpoint in `RequireAuthMiddleware` and appends custom routes unwrapped
+(`fastmcp/server/http.py`, 4.2.4). The route needs no auth of its own, because the
+token in the URL is the authorization. An `Authorization: L402 …` header is not a
+`Bearer` token, so FastMCP's bearer backend ignores it. That isn't yet tested with
+holder auth switched on.
+
+## 3. Flow
+
+```
+request_topup_url(npub, amount_sats)            proof-gated like purchase_credits
+  → buy_credits()                               the purchase_credits path, unchanged
+  → mint L402 macaroon over the invoice         payment hash from the BOLT11
+  ← {topup_url: https://<op>/topup?token=…, expires_at, invoice_id, amount_sats}
+
+GET /topup?token=…
+  verify token (signature, caveats, expiry)
+  BTCPay: invoice owner == token npub, status New/Processing/Settled
+  ← 402  WWW-Authenticate: L402 macaroon="<b64>", invoice="<bolt11>"
+
+client pays the BOLT11, learns the preimage
+GET /topup?token=…   Authorization: L402 <b64 macaroon>:<hex preimage>
+  presented macaroon == this URL's token?       else: answer this URL's challenge
+  sha256(preimage) == payment hash?             else 401, BTCPay is not asked
+  → settle_payment()                            the check_payment path, unchanged
+  ← 200 {credits_granted, balance_api_sats, invoice_id}
+```
+
+| Status | When |
+|---|---|
+| 402 | no proof yet (or proof for a different token): here is the challenge |
+| 200 | settled and credited (`credits_granted: 0` when already credited) |
+| 400 | token missing, malformed or forged |
+| 401 | preimage does not match the payment hash |
+| 403 | the invoice was not created for the token's npub |
+| 410 | token past `valid_until`, or invoice `Expired`/`Invalid` at BTCPay |
+| 503 | BTCPay or vault unreachable, or paid but not yet `Settled` (`Retry-After`) |
+
+Every response carries `Cache-Control: no-store`.
+
+## 4. Reuse: no second payment system
+
+To make that true, two tool closures in `tools/credits.register` were lifted,
+verbatim, into module functions. The closures now call them:
+
+- **`buy_credits(rt, npub, amount_sats, …)`** is the old `purchase_credits` body:
+  `_effective_purchase_mode`, certify-up via `rt._certifier()` and
+  `certify_credits`, the Authority-is-broke situation and its self-dunning DM,
+  then `purchase_credits_tool` / `direct_purchase_tool` →
+  `_create_purchase_invoice`. Same `amount_sats` bounds (`MAX_INVOICE_SATS`), same
+  1 sat = 1 api_sat, same tranche TTL from `rt.resolve_expiry()`, same pending-invoice
+  record.
+- **`settle_payment(rt, npub, invoice_id, …)`** is the old `check_payment` body:
+  `check_payment_tool` (BTCPay `get_invoice`, `_invoice_owner` check, `credit_deposit`
+  inside `cache.mutate`, idempotent via `credited_invoices`) plus the thank-you DM.
+
+Before the move, `tests/test_credit_closures_characterization.py` pinned the
+closures against the old code: certified, direct, Authority broke, certification
+failure, credit-once-and-thank-once, owner mismatch, and BTCPay down. The route
+also reuses `_invoice_owner` and `_fetch_bolt11`. A top-up credited by the route
+and the same invoice checked with `check_payment` share one credit (tested).
+
+## 5. The token: a real macaroon
+
+Standard L402 clients do not treat the macaroon as opaque. Lightning Labs' `lnget`
+(the client behind lightning-agent-tools) runs `ParseChallenge` on it. That
+base64-decodes it, `UnmarshalBinary`s it as a v2 macaroon (`gopkg.in/macaroon.v2`),
+and reads the payment hash out of the identifier with Aperture's
+`l402.DecodeIdentifier`. An HMAC blob of our own would fail there. So the token is
+a genuine v2 macaroon:
+
+- **Identifier:** `uint16 version (0) ‖ payment_hash (32) ‖ token_id (32 random)`,
+  Aperture's L402 layout.
+- **First-party caveats:** `tollbooth_npub=…`, `tollbooth_invoice_id=…`,
+  `tollbooth_amount_sats=…`, `tollbooth_valid_until=<unix>`. Exactly these four are
+  required, and a third-party caveat is refused.
+- **Signature:** `HMAC(HMAC("macaroons-key-generator", root_key), id)`, then
+  `HMAC(sig, caveat)` per caveat. This is the standard chain, so any macaroon
+  library holding the root key verifies it.
+
+**Library or not:** the codec is ~100 lines in `tollbooth/l402.py`, with no new
+runtime dependency. `pymacaroons` was the Python candidate, but it is unmaintained
+since 2018 and pulls PyNaCl and six, for the first-party-only subset we use.
+Interop is proven, not assumed. A macaroon baked by `gopkg.in/macaroon.v2` is a test
+vector: we verify it, and our encoder reproduces its bytes exactly
+(`tests/test_l402.py`). Out of band, a challenge we minted passed lnget's own
+`ParseChallenge` (payment hash and amount read correctly). It also passed
+`macaroon.v2`'s `Verify` with the root key, and failed it with a wrong key.
+
+The header uses standard base64, as the spec writes it. The URL uses unpadded
+URL-safe base64. Both are accepted on the way back, and so is the legacy `LSAT`
+scheme.
+
+**`valid_until`** is the BOLT11's own expiry plus `SETTLE_GRACE_SECONDS` (1 h), so a
+late paid retry still credits. After that the route answers 410 and points to
+`check_payment`, which still credits a settled invoice.
+
+## 6. Keys and secrets
+
+The root key is `HKDF-SHA256(operator nsec)` with its own salt and info
+(`l402.derive_root_key`). This is the same pattern as `vault_encryption.VaultCipher`,
+so there is **no new secret** to store, deliver or rotate separately. Tokens are
+stateless: nothing is written when one is minted. Rotating the nsec invalidates
+outstanding URLs, which only means "request a new URL". An operator without an nsec
+gets `503 operator_unconfigured`.
+
+## 7. Abuse cases
+
+| Case | Outcome |
+|---|---|
+| **Replay** of a paid retry | Same 200, `credits_granted: 0`. `credited_invoices` inside the CAS write guarantees once. |
+| **Stale cached token** (lnget caches one per host and may send it on the next top-up) | The presented macaroon is not this URL's, so the client gets this URL's 402 and the old invoice isn't touched. |
+| **Expired** URL | 410, no BTCPay call, nothing credited. |
+| **Forged / tampered** token (e.g. amount 1000 → 9000) | Signature fails, 400. |
+| **Wrong npub** (a validly signed token naming someone the invoice was not made for) | 403 on challenge and on retry, via the existing `_invoice_owner` check. |
+| **Bad preimage** | 401 before BTCPay is asked, nothing credited. |
+| **Someone else pays** | Harmless: it's a gift. Credit goes to the npub in the token, never to the payer. |
+| **BTCPay unreachable** | Fails closed: 503 + `Retry-After`, nothing credited. A later retry credits. |
+| **Paid but not yet `Settled`** | 503 `settlement_pending`, `Retry-After: 5`. The preimage alone never credits; BTCPay's word does. |
+| **URL leak** before payment | The holder can only pay the patron's invoice, so this reduces to a gift. |
+| **Mint spam** | Each URL is a real invoice and, in certified mode, a real `certify_credits` at the Authority, exactly like `purchase_credits` today. It's proof-gated the same way. See open questions. |
+
+## 8. Alternatives (complementary, not competing)
+
+- **x402's MCP transport mapping.** The tool returns an error result whose structured
+  content is the payment-required object, and the client retries the *call* with
+  payment in `_meta`. It's more native, but needs client support that is still rare.
+  It could reuse the same `buy_credits` / `settle_payment` pair later.
+- **URL-mode elicitation.** The server asks the MCP client to open a URL for the user.
+  It suits a human with a browser wallet, and could open this same `topup_url`.
+
+## 9. x402 / USDC (sketch only: a business decision)
+
+The same URL could offer a second challenge: a `PAYMENT-REQUIRED` `accepts` entry for
+USDC on Base or Solana, for agent wallets that cannot pay Lightning. The SDK's
+`x402_client` only **pays** x402 today. Receiving would need a facilitator or a
+self-verified settlement, a receiving wallet, a USD→sats rate at mint time (credits
+are sats), plus custody and tax handling. None of that is in this PR.
+
+## 10. Open questions for Lonnie
+
+1. **Ship the route at all, and where:** SDK opt-in (this PR) or one pilot operator
+   first?
+2. **`base_url`:** passed explicitly today. Should the SDK derive it from the
+   operator's registry `service_url` instead?
+3. **Tool name:** `request_topup_url` (verb_noun, like `request_adoption`). Is that
+   OK, or should it extend `purchase_credits` with a flag?
+4. **Mint cost in certified mode:** every URL triggers `certify_credits`, even if it's
+   never paid, the same as `purchase_credits`. Rate-limit per npub, or defer the
+   invoice to the first GET?
+5. **Settlement wait:** answer 503 + `Retry-After` while BTCPay catches up (current),
+   or hold the request a few seconds and poll?
+6. **x402/USDC:** in scope ever, and if so through which facilitator and wallet?
+7. **oauth2-collector:** re-test its Cloudflare Worker assumption against Horizon now
+   that GET custom routes are known to pass?
