@@ -1,8 +1,10 @@
 # L402 top-up: a payable URL for HTTP 402 clients
 
-Design note for the opt-in `register_topup_route` (`tollbooth/tools/topup.py`,
-`tollbooth/l402.py`). Status: **prototype**, not released. The code is the authority;
-every claim below names the function it rests on.
+Design note for the standard `request_topup_url` tool and `GET /topup` route
+(`tollbooth/tools/topup.py`, `tollbooth/l402.py`), registered by
+`register_standard_tools` like `purchase_credits`, so every Operator gets them.
+Status: **prototype**, not released. The code is the authority; every claim below
+names the function it rests on.
 
 ## 1. Problem
 
@@ -43,6 +45,7 @@ holder auth switched on.
 
 ```
 request_topup_url(npub, amount_sats)            proof-gated like purchase_credits
+  → URL host from the registry's service_url    before anything is invoiced or certified
   → buy_credits()                               the purchase_credits path, unchanged
   → mint L402 macaroon over the invoice         payment hash from the BOLT11
   ← {topup_url: https://<op>/topup?token=…, expires_at, invoice_id, amount_sats}
@@ -68,7 +71,7 @@ GET /topup?token=…   Authorization: L402 <b64 macaroon>:<hex preimage>
 | 401 | preimage does not match the payment hash |
 | 403 | the invoice was not created for the token's npub |
 | 410 | token past `valid_until`, or invoice `Expired`/`Invalid` at BTCPay |
-| 503 | BTCPay or vault unreachable, or paid but not yet `Settled` (`Retry-After`) |
+| 503 | BTCPay or vault unreachable, or paid but not yet `Settled` (`Retry-After`; a retry-later answer, kept on purpose) |
 
 Every response carries `Cache-Control: no-store`.
 
@@ -93,6 +96,72 @@ closures against the old code: certified, direct, Authority broke, certification
 failure, credit-once-and-thank-once, owner mismatch, and BTCPay down. The route
 also reuses `_invoice_owner` and `_fetch_bolt11`. A top-up credited by the route
 and the same invoice checked with `check_payment` share one credit (tested).
+
+## 4a. Where the URL points: the registry's `service_url`
+
+`request_topup_url` asks the Oracle the way `_effective_purchase_mode` does:
+`default_oracle_client().resolve_service(npub=<operator npub>)` → `{npub, url, name,
+role, purchase_mode}`. `url` is the registry member's first `services[]` entry
+(`dpyc-oracle` `registry.py`, `resolve_service`; the registry file is
+`dpyc-community/members/**.json`, field `services[].url`). The origin of that URL is
+the host of `/topup`. The result is cached per runtime once good (like
+`purchase_mode`); a failure is not cached.
+
+What the registry holds today (read-only check, 2026-12-04, registry files and the
+live Oracle agree): all 14 active Operators, all 3 Authorities and the Prime list
+`https://<name>.fastmcp.app/mcp`, which is the MCP host where custom routes live
+(`GET /topup` answers 404 from the app's own router on six hosts sampled, so each
+is a live uvicorn app). No entry points at a front end or proxy. Two things to know:
+
+- `thebrain-mcp` is listed at `personal-brain.fastmcp.app` (a rename that kept its old
+  repo name). The URL is right; the name is not a guide to the host.
+- `tollbooth-fermyon` (status `inactive`) is listed at a Tailscale name,
+  `lonnies-mini.tailee8e94.ts.net/mcp`. The Oracle still answers for it by npub
+  (`resolve_service` does not filter on status), so a top-up URL would point at a
+  private network. It is not active, so nothing is lost today.
+
+The tool refuses what it cannot vouch for, with a clear situation
+(`error_code: topup_url_unavailable`, pointing at `purchase_credits`) and **before**
+any certificate or invoice, so a URL it cannot name costs nothing: no URL, plain
+http, a path other than `/mcp` (a front end or proxy, where the route may not live),
+credentials, a query, an unlisted operator, or an Oracle that cannot be reached.
+
+## 4b. What a top-up costs the Operator at its Authority
+
+The route has no Authority logic of its own: `request_topup_url` calls `buy_credits`,
+so it inherits `purchase_credits` exactly. Read from the code, not changed:
+
+- An Operator keeps a ledger balance at its Authority (`check_authority_balance`,
+  `tools/adoption.py`; README, "pre-funded reserve").
+- In certified mode `buy_credits` calls `certifier.certify_credits(amount_sats)`
+  (`tools/credits.py`) before any invoice exists. `certify_credits` is a paid tool at
+  the Authority (`authority/tools.py`: `@runtime.paid_tool`): the Authority's
+  `debit_or_deny` debits **the Operator's** ledger there. The charge is a fee,
+  `ceil(amount_sats × 2%)` with a 10-sat minimum by default
+  (`authority/tools.py` `pricing_hint_*`, `pricing.py`; the Authority's own pricing
+  model can differ). The purchase amount itself is not drawn from that balance; the
+  patron pays it by Lightning, and it credits the patron's ledger.
+- The debit fails the whole call when the balance is short
+  (`runtime.py` `_apply_billing`, `_do_debit`). The Operator then gets
+  `authority_insufficient_balance`, the patron sees a be-patient message, and the
+  Operator is sent one self-DM reminder per ~10 minutes (`_dun_self_low_cert_balance`).
+- **Buying more from the Authority is the Operator's own act**: it calls its
+  Authority's `purchase_credits`, which buys a tranche (`credit_deposit` makes each
+  purchase a tranche). Nothing in the wheel does that automatically; the wheel shows
+  the balance, refuses when it is short, and nags.
+- **An unpaid invoice does not give the fee back.** The fee is debited when the
+  certificate is issued, before the invoice. Nothing reserves or releases it
+  afterward: an invoice that expires only has its pending record retired on the
+  patron's ledger (`check_payment_tool`, `_retire_invoice`). Refunds exist only when
+  the Authority's registry-membership check fails (`authority/tools.py`,
+  `rollback_debit`) or the tool body raises (`paid_tool`). The same is true for an
+  invoice BTCPay fails to create after certification.
+
+That matches the pre-funded reserve and tranche model, with the details that the
+draw is the fee (not the purchase amount), per purchase request, and consumed
+whether or not the patron pays. An Authority that buys direct (`purchase_mode:
+direct`: the Tollbooth Authority and North America today, per the Oracle) skips certification and
+pays no fee.
 
 ## 5. The token: a real macaroon
 
@@ -152,7 +221,7 @@ gets `503 operator_unconfigured`.
 | **BTCPay unreachable** | Fails closed: 503 + `Retry-After`, nothing credited. A later retry credits. |
 | **Paid but not yet `Settled`** | 503 `settlement_pending`, `Retry-After: 5`. The preimage alone never credits; BTCPay's word does. |
 | **URL leak** before payment | The holder can only pay the patron's invoice, so this reduces to a gift. |
-| **Mint spam** | Each URL is a real invoice and, in certified mode, a real `certify_credits` at the Authority, exactly like `purchase_credits` today. It's proof-gated the same way. See open questions. |
+| **Mint spam** | Each URL is a real invoice and, in certified mode, a real `certify_credits` at the Authority, exactly like `purchase_credits` today (see 4b). It's proof-gated the same way. |
 
 ## 8. Alternatives (complementary, not competing)
 
@@ -163,27 +232,24 @@ gets `503 operator_unconfigured`.
 - **URL-mode elicitation.** The server asks the MCP client to open a URL for the user.
   It suits a human with a browser wallet, and could open this same `topup_url`.
 
-## 9. x402 / USDC (sketch only: a business decision)
+## 9. x402 / USDC: out of scope for now
 
-The same URL could offer a second challenge: a `PAYMENT-REQUIRED` `accepts` entry for
-USDC on Base or Solana, for agent wallets that cannot pay Lightning. The SDK's
-`x402_client` only **pays** x402 today. Receiving would need a facilitator or a
-self-verified settlement, a receiving wallet, a USD→sats rate at mint time (credits
-are sats), plus custody and tax handling. None of that is in this PR.
+Not built and not planned here. The SDK's `x402_client` only **pays** x402 today.
+Receiving would add a facilitator or self-verified settlement, a receiving wallet, a
+USD→sats rate at mint time (credits are sats), and custody and tax handling. Those are
+business decisions, so the same URL offers Lightning only.
 
 ## 10. Open questions for Lonnie
 
-1. **Ship the route at all, and where:** SDK opt-in (this PR) or one pilot operator
-   first?
-2. **`base_url`:** passed explicitly today. Should the SDK derive it from the
-   operator's registry `service_url` instead?
-3. **Tool name:** `request_topup_url` (verb_noun, like `request_adoption`). Is that
-   OK, or should it extend `purchase_credits` with a flag?
-4. **Mint cost in certified mode:** every URL triggers `certify_credits`, even if it's
-   never paid, the same as `purchase_credits`. Rate-limit per npub, or defer the
-   invoice to the first GET?
-5. **Settlement wait:** answer 503 + `Retry-After` while BTCPay catches up (current),
-   or hold the request a few seconds and poll?
-6. **x402/USDC:** in scope ever, and if so through which facilitator and wallet?
-7. **oauth2-collector:** re-test its Cloudflare Worker assumption against Horizon now
-   that GET custom routes are known to pass?
+1. **`tollbooth-fermyon`:** inactive, but still resolvable by npub and listed at a
+   Tailscale name. A top-up URL for it would be unreachable. Should the Oracle's
+   `resolve_service` skip inactive members, or is that registry entry just retired?
+2. **A front end in front of the MCP host:** the tool refuses any `service_url` whose
+   path is not `/mcp`. If an Operator ever lists a proxy or front end there, should
+   the registry carry a separate field for the route's host, or should that Operator
+   proxy `/topup` too?
+3. **Name collisions:** an Operator that already defines its own `request_topup_url`
+   tool or `/topup` route would clash with the standard ones. A search of the
+   `lonniev` repos found none, but private repos were not searched.
+4. **oauth2-collector:** re-test its Cloudflare Worker assumption against Horizon
+   now that GET custom routes are known to pass?

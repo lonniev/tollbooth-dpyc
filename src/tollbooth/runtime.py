@@ -291,6 +291,7 @@ class OperatorRuntime:
         self._purchase_mode = purchase_mode  # "certified", "direct", or "auto"
         self._vault_source = vault_source  # "authority" or "env"
         self._resolved_purchase_mode: str | None = None  # cache for "auto"
+        self._topup_base_url: str | None = None  # origin of the registry's service_url, once resolved
 
         # Lazy singletons
         self._vault: Any | None = None
@@ -4669,6 +4670,7 @@ def register_standard_tools(
         schema,
         session,
         status,
+        topup,
     )
     tool = make_slug_tool(mcp, slug, rt.identity_for)
     rt._slug = slug
@@ -4701,6 +4703,7 @@ def register_standard_tools(
     # Each area registers its own tools; this order is the order tools/list
     # shows, pinned by tests/test_standard_tool_surface.py.
     credits.register(mcp, rt, tool, slug=slug, service_name=service_name)
+    topup.register(mcp, rt, tool, slug=slug, service_name=service_name)
     report_issue.register(mcp, rt, tool)
     status.register(mcp, rt, tool, slug=slug, service_name=service_name, service_version=service_version)
     request_echo.register(mcp, rt, tool)

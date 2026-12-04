@@ -280,9 +280,7 @@ REQUEST_ECHO_UUID                    = "b1738058-aa8b-50a8-a8c3-10edeea9dd3c"
 # Holder bearer — npubs proven into the calling connection's wallet
 HELD_IDENTITIES_UUID                 = "15c0578e-17bc-5704-9bcc-a4c24b5155df"
 
-# L402 payable top-up URL — OPT-IN (tollbooth.tools.topup.register_topup_route),
-# so deliberately NOT in _STANDARD_LIST: it reaches the wire, and the runtime's
-# registry, only for an operator that registers the route.
+# L402 payable top-up URL (tollbooth.tools.topup)
 REQUEST_TOPUP_URL_UUID               = "d9317c37-60f9-500c-9249-5b055f780c2b"
 
 
@@ -297,6 +295,10 @@ _STANDARD_LIST: list[ToolIdentity] = [
     ToolIdentity(tool_id=CHECK_PAYMENT_UUID, capability="check_payment", category="free",
                  title="Check payment", behavior=WRITES_REMOTE,
                  intent="Check payment status of a Lightning invoice."),
+    ToolIdentity(tool_id=REQUEST_TOPUP_URL_UUID, capability="request_topup_url", category="free",
+                 title="Top-up URL", behavior=CREATES_REMOTE,
+                 intent="Get an HTTPS URL that answers HTTP 402 with an L402 Lightning "
+                        "challenge for a credit top-up."),
     ToolIdentity(tool_id=RESTORE_CREDITS_UUID, capability="restore_credits", category="restricted",
                  title="Restore credits", behavior=WRITES_REMOTE,
                  intent="Operator-only: credit a patron's ledger from a "
@@ -545,12 +547,3 @@ _STANDARD_LIST: list[ToolIdentity] = [
 STANDARD_IDENTITIES: dict[str, ToolIdentity] = {
     ti.tool_id: ti for ti in _STANDARD_LIST
 }
-
-
-# The opt-in L402 top-up tool's identity (see REQUEST_TOPUP_URL_UUID above).
-TOPUP_URL_IDENTITY = ToolIdentity(
-    tool_id=REQUEST_TOPUP_URL_UUID, capability="request_topup_url", category="free",
-    title="Top-up URL", behavior=CREATES_REMOTE,
-    intent="Get an HTTPS URL that answers HTTP 402 with an L402 Lightning challenge "
-           "for a credit top-up.",
-)

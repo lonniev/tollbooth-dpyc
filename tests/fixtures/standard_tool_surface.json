@@ -8,6 +8,7 @@
       "x_restore_credits",
       "x_account_statement",
       "x_account_statement_infographic",
+      "x_request_topup_url",
       "x_report_issue",
       "x_service_status",
       "x_held_identities",
@@ -103,6 +104,7 @@
       "request_echo",
       "request_npub_proof",
       "request_peer_grant",
+      "request_topup_url",
       "reset_pricing_model",
       "restore_credits",
       "restore_neon_schema",
@@ -309,6 +311,39 @@
           "type": "object"
         },
         "title": "Account statement infographic"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Get a payable HTTPS URL for a credit top-up, for HTTP 402 (L402) clients.\n\nCreates the same Lightning invoice purchase_credits does and returns a\nURL that answers HTTP 402 with an L402 challenge for it. Any L402\nclient can pay it and retry with its proof of payment to credit the\nbalance; check_payment with the returned invoice_id credits it too.\nProof of npub ownership is required; a peer the patron approved may\nrequest one for them.\n\nFree \u2014 no credits required to call.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "amount_sats": {
+              "default": 1000,
+              "description": "Satoshis to top up (default 1000).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) the credits will fund.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_request_topup_url",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Top-up URL"
       },
       {
         "annotations": {
@@ -1832,6 +1867,7 @@
       "x_restore_credits",
       "x_account_statement",
       "x_account_statement_infographic",
+      "x_request_topup_url",
       "x_report_issue",
       "x_service_status",
       "x_held_identities",
@@ -1944,6 +1980,7 @@
       "request_npub_proof",
       "request_patron_credentials",
       "request_peer_grant",
+      "request_topup_url",
       "reset_pricing_model",
       "restore_credits",
       "restore_neon_schema",
@@ -2151,6 +2188,39 @@
           "type": "object"
         },
         "title": "Account statement infographic"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": false,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Get a payable HTTPS URL for a credit top-up, for HTTP 402 (L402) clients.\n\nCreates the same Lightning invoice purchase_credits does and returns a\nURL that answers HTTP 402 with an L402 challenge for it. Any L402\nclient can pay it and retry with its proof of payment to credit the\nbalance; check_payment with the returned invoice_id credits it too.\nProof of npub ownership is required; a peer the patron approved may\nrequest one for them.\n\nFree \u2014 no credits required to call.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "amount_sats": {
+              "default": 1000,
+              "description": "Satoshis to top up (default 1000).",
+              "type": "integer"
+            },
+            "npub": {
+              "description": "The Nostr public key (npub1...) the credits will fund.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "npub"
+          ],
+          "type": "object"
+        },
+        "name": "x_request_topup_url",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Top-up URL"
       },
       {
         "annotations": {
