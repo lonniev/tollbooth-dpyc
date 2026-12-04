@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tollbooth.constraints.base import (
@@ -44,6 +45,22 @@ def reads_patron_usage(chain: list[PipelineStep]) -> bool:
         ):
             return True
     return False
+
+
+def global_call_windows(chain: list[PipelineStep]) -> set[timedelta]:
+    """The rolling windows whose calls by every patron a step in *chain* decides by."""
+    windows: set[timedelta] = set()
+    for step in chain:
+        if step.type != "periodic_refresh":
+            continue
+        try:
+            constraint = load_constraint({"type": step.type, **step.params})
+        except ConfigError:
+            continue  # the walk skips it too
+        window = getattr(constraint, "global_window", None)
+        if window is not None:
+            windows.add(window)
+    return windows
 
 
 class ConstraintGate:
@@ -80,6 +97,7 @@ class ConstraintGate:
         invocation_count: int = 0,
         daily_calls: dict[str, int] | None = None,
         global_demand: dict[str, int] | None = None,
+        window_calls: dict[int, int] | None = None,
         coupon_redemptions: Any | None = None,
     ) -> ConstraintContext:
         return ConstraintContext(
@@ -99,6 +117,7 @@ class ConstraintGate:
                 invocation_count=invocation_count,
                 global_demand=tuple((global_demand or {}).items()),
                 daily_calls=tuple((daily_calls or {}).items()),
+                window_calls=tuple((window_calls or {}).items()),
             ),
             coupon_redemptions=coupon_redemptions,
         )
@@ -117,9 +136,30 @@ class ConstraintGate:
 
         ``consume_coupon_ids`` is the deduped list of coupon ids that
         applied during the walk (collected from each step's
-        ``metadata["consume_coupon_id"]``).  Callers use this when
-        ``consume=True`` to burn one use per id after the debit lands.
+        ``metadata["consume_coupon_id"]``) AND lowered its price: the
+        call would cost more walked without that one coupon. A coupon
+        that changed nothing (the price was already 0, or a later step
+        took the discount back) spends none of its uses.
         """
+        denial, running, applied = self._walk_once(chain, base_cost, context)
+        redemptions = context.coupon_redemptions
+        if denial is not None or redemptions is None:
+            return denial, running, applied  # no redemptions loaded: no coupon applied
+        benefited: list[str] = []
+        for cid in applied:
+            without = replace(context, coupon_redemptions=redemptions.without({cid}))
+            _, price_without, _ = self._walk_once(chain, base_cost, without)
+            if price_without > running:
+                benefited.append(cid)
+        return None, running, benefited
+
+    def _walk_once(
+        self,
+        chain: list[PipelineStep],
+        base_cost: int,
+        context: ConstraintContext,
+    ) -> tuple[dict[str, Any] | None, int, list[str]]:
+        """One pass of *chain*: ``(denial, effective_cost, applied_coupon_ids)``."""
         running = base_cost
         patron_npub = context.patron.npub
         consumed_ids: list[str] = []
@@ -195,6 +235,7 @@ class ConstraintGate:
         invocation_count: int = 0,
         daily_calls: dict[str, int] | None = None,
         global_demand: dict[str, int] | None = None,
+        window_calls: dict[int, int] | None = None,
         coupon_redemptions: Any | None = None,
     ) -> tuple[dict[str, Any] | None, int, list[str]]:
         """Fetch *tool_id*'s chain from the resolver and walk it.
@@ -223,6 +264,7 @@ class ConstraintGate:
             invocation_count=invocation_count,
             daily_calls=daily_calls,
             global_demand=global_demand,
+            window_calls=window_calls,
             coupon_redemptions=coupon_redemptions,
         )
         return self._walk(chain, base_cost, context)
@@ -239,6 +281,7 @@ class ConstraintGate:
         invocation_count: int = 0,
         daily_calls: dict[str, int] | None = None,
         global_demand: dict[str, int] | None = None,
+        window_calls: dict[int, int] | None = None,
         coupon_redemptions: Any | None = None,
     ) -> tuple[dict[str, Any] | None, int, list[str]]:
         """Sync chain walk.  Caller supplies the chain directly — used
@@ -254,6 +297,7 @@ class ConstraintGate:
             invocation_count=invocation_count,
             daily_calls=daily_calls,
             global_demand=global_demand,
+            window_calls=window_calls,
             coupon_redemptions=coupon_redemptions,
         )
         return self._walk(chain, base_cost, context)

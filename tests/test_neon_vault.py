@@ -351,3 +351,36 @@ class TestGetConfig:
         vault._client.post = AsyncMock(side_effect=httpx.ConnectError("down"))
         with pytest.raises(RevocationStoreUnavailable):
             await ProofGrantRevocations(vault=vault).is_revoked("npub1x", 1)
+
+
+# ---------------------------------------------------------------------------
+# Demand windows
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_sum_demand_adds_the_counts_in_a_key_range() -> None:
+    v = _vault()
+    v._execute = AsyncMock(return_value={"rows": [{"calls": "7"}]})
+    assert await v.sum_demand("tool", "2026-12-04T09:00", "2026-12-04T09:59") == 7
+    sql, params = v._execute.await_args.args
+    assert "SUM(count)" in sql and "window_key >= $2 AND window_key <= $3" in sql
+    assert params == ["tool", "2026-12-04T09:00", "2026-12-04T09:59"]
+
+
+@pytest.mark.asyncio
+async def test_sum_demand_raises_when_the_store_does() -> None:
+    v = _vault()
+    v._execute = AsyncMock(side_effect=NeonQueryError("down"))
+    with pytest.raises(NeonQueryError):
+        await v.sum_demand("tool", "a", "b")
+
+
+@pytest.mark.asyncio
+async def test_prune_demand_drops_rows_before_a_key() -> None:
+    v = _vault()
+    v._execute = AsyncMock(return_value={"rowCount": 4})
+    assert await v.prune_demand("2026-12-03T09:00") == 4
+    sql, params = v._execute.await_args.args
+    assert sql.startswith("DELETE FROM") and "window_key < $1" in sql
+    assert params == ["2026-12-03T09:00"]

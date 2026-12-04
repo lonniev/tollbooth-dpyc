@@ -135,8 +135,8 @@ def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]],
             try:
                 if not resolved:
                     raise ValueError("npub required")
-                usage = await rt._patron_usage(chain, name, resolved)
-                if usage is None:
+                counts = await rt._chain_counts(chain, name, resolved)
+                if counts is None:
                     result["constraint_effects"].append({
                         "type": "info",
                         "message": "Usage could not be read; the price shown ignores the constraints.",
@@ -151,9 +151,10 @@ def register(mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]],
                     base_cost=int(base_cost),
                     ledger=ledger,
                     npub=resolved,
-                    invocation_count=usage[0],
-                    daily_calls=usage[1],
+                    invocation_count=counts.invocation_count,
+                    daily_calls=counts.daily_calls,
                     global_demand=demand,
+                    window_calls=counts.window_calls,
                     coupon_redemptions=coupon_map,
                 )
                 apply_constraint_preview(

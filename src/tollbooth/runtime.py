@@ -51,12 +51,12 @@ import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from tollbooth.tool_identity import ToolBehavior, ToolIdentity
 
-from datetime import UTC, date
+from datetime import UTC, date, datetime, timedelta
 
 from tollbooth.credential_meta import CredentialFieldDetail
 from tollbooth.identity_proof import require_held_grant
@@ -89,6 +89,27 @@ _CHARGED: ContextVar[tuple[str, int] | None] = ContextVar("tollbooth_charged", d
 # rotation token can say so instead of reporting an expiry that never happened.
 # Cleared on every successful refresh and on every fresh authorization.
 _REFRESH_LOST_AT = "refresh_lost_at"
+
+
+def _demand_key(at: datetime) -> str:
+    """The ``tool_demand`` time-window key for the UTC minute *at* falls in.
+
+    Keys sort as text in time order, so a span of windows is a key range.
+    """
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M")
+
+
+# Per-minute call counts are kept at least this long (surge reads the current
+# hour), and longer when an active global rolling window needs more.
+_DEMAND_RETENTION_FLOOR = timedelta(days=1)
+
+
+class ChainCounts(NamedTuple):
+    """The call counts a chain decides by, read before the walk."""
+
+    invocation_count: int  # the patron's all-time calls of the tool
+    daily_calls: dict[str, int]  # the patron's calls of the tool per ISO day
+    window_calls: dict[int, int]  # every patron's calls, per global window in seconds
 
 
 def resolve_npub(npub: str) -> str:
@@ -347,6 +368,7 @@ class OperatorRuntime:
         # in-process on a recycling front.
         self._async_dispatch_error: str | None = None
         self._async_jobs_purge_last: float = 0.0  # monotonic, rate-limits purges
+        self._demand_prune_last: float | None = None  # monotonic, rate-limits demand pruning
         # Shutdown state
         self._shutdown_triggered: bool = False
         self._shutdown_handlers_registered: bool = False
@@ -1596,29 +1618,45 @@ class OperatorRuntime:
         """Every tool id the wheel exposes, with its MCP name — what a binding may name."""
         return {tid: self.mcp_name_for(tid) for tid in self._tool_registry}
 
-    async def _patron_usage(
+    async def _chain_counts(
         self, chain: list[Any], name: str, npub: str,
-    ) -> tuple[int, dict[str, int]] | None:
-        """The patron's ``(all-time calls, calls per day)`` of a tool, for the walk.
+    ) -> ChainCounts | None:
+        """The call counts *chain* decides by, for the walk.
 
-        Read fresh, plus the free calls this process has not folded yet, when
-        the chain decides by them. A chain that does not reads nothing. ``None``
-        means the ledger could not be read, so those steps cannot be decided.
+        The patron's own calls are read fresh, plus the free calls this process
+        has not folded yet; every patron's calls in each global rolling window
+        are summed from the demand counters. A chain that decides by neither
+        reads nothing. ``None`` means a count could not be read, so those steps
+        cannot be decided.
         """
-        from tollbooth.constraints.gate import reads_patron_usage
+        from tollbooth.constraints.gate import global_call_windows, reads_patron_usage
 
-        if not reads_patron_usage(chain):
-            return 0, {}
-        cache = await self.ledger_cache()
-        ledger = await cache.get_fresh(npub)
-        if getattr(ledger, "_vault_unavailable", False):
-            return None
-        total, daily = ledger.tool_usage(name)
-        pending = cache.pending_usage_for(npub, name)
-        if pending:
-            today = date.today().isoformat()
-            daily[today] = daily.get(today, 0) + pending
-        return total + pending, daily
+        total, daily = 0, dict[str, int]()
+        if reads_patron_usage(chain):
+            cache = await self.ledger_cache()
+            ledger = await cache.get_fresh(npub)
+            if getattr(ledger, "_vault_unavailable", False):
+                return None
+            total, daily = ledger.tool_usage(name)
+            pending = cache.pending_usage_for(npub, name)
+            if pending:
+                today = date.today().isoformat()
+                daily[today] = daily.get(today, 0) + pending
+                total += pending
+        windows = global_call_windows(chain)
+        window_calls: dict[int, int] = {}
+        if windows:
+            now = datetime.now(UTC)
+            try:
+                vault = await self.vault()
+                for window in windows:
+                    window_calls[int(window.total_seconds())] = await vault.sum_demand(
+                        name, _demand_key(now - window), _demand_key(now),
+                    )
+            except Exception:
+                logger.warning("global window count for %s unreadable", name, exc_info=True)
+                return None
+        return ChainCounts(total, daily, window_calls)
 
     async def _price_holding_coupons(
         self,
@@ -1717,12 +1755,10 @@ class OperatorRuntime:
         try:
             chain, coupon_map, gate = await self._effective_chain(tool_id, name, npub)
             if excluded_coupons and coupon_map is not None:
-                coupon_map = type(coupon_map)(entries=tuple(
-                    entry for entry in coupon_map.entries if entry[0] not in excluded_coupons
-                ))
+                coupon_map = coupon_map.without(excluded_coupons)
             if chain:
-                usage = await self._patron_usage(chain, name, npub)
-                if usage is None:
+                counts = await self._chain_counts(chain, name, npub)
+                if counts is None:
                     return cost, [], {
                         "success": False,
                         "error_code": "vault_unavailable",
@@ -1741,9 +1777,10 @@ class OperatorRuntime:
                     base_cost=cost,
                     ledger=ledger,
                     npub=npub,
-                    invocation_count=usage[0],
-                    daily_calls=usage[1],
+                    invocation_count=counts.invocation_count,
+                    daily_calls=counts.daily_calls,
                     global_demand=demand,
+                    window_calls=counts.window_calls,
                     coupon_redemptions=coupon_map,
                 )
                 if denial is not None:
@@ -3569,19 +3606,17 @@ class OperatorRuntime:
     # Demand tracking (for surge pricing constraints)
     # ------------------------------------------------------------------
 
-    def _demand_window_key(self) -> str:
-        """Current hourly demand window key."""
-        from datetime import datetime
-        return datetime.now(UTC).strftime("%Y-%m-%dT%H:00")
-
     _SUPPLY_TOTAL_KEY = "__total__"
 
     async def get_global_demand(self, tool_name: str) -> dict[str, int]:
-        """Get current hourly demand and lifetime total for a tool."""
+        """Get the current UTC hour's demand and the lifetime total for a tool."""
         result: dict[str, int] = {}
         try:
             vault = await self.vault()
-            hourly = await vault.get_demand(tool_name, self._demand_window_key())
+            now = datetime.now(UTC)
+            hourly = await vault.sum_demand(
+                tool_name, _demand_key(now.replace(minute=0)), _demand_key(now),
+            )
             if hourly:
                 result[tool_name] = hourly
             total = await vault.get_demand(tool_name, self._SUPPLY_TOTAL_KEY)
@@ -3592,15 +3627,13 @@ class OperatorRuntime:
         return result
 
     def fire_and_forget_demand_increment(self, tool_name: str) -> None:
-        """Increment hourly demand counter for a tool (non-blocking)."""
+        """Count a call of a tool in the current minute's demand window (non-blocking)."""
         import asyncio
 
         async def _increment() -> None:
             try:
                 vault = await self.vault()
-                await vault.increment_demand(
-                    tool_name, self._demand_window_key(),
-                )
+                await vault.increment_demand(tool_name, _demand_key(datetime.now(UTC)))
             except Exception:
                 logger.warning(
                     "demand-window increment for %s failed; surge counters may drift",
@@ -3608,6 +3641,43 @@ class OperatorRuntime:
                 )
 
         asyncio.create_task(_increment())
+        self._fire_and_forget_prune_demand()
+
+    _DEMAND_PRUNE_INTERVAL_SECONDS = 3600
+
+    def _fire_and_forget_prune_demand(self) -> None:
+        """Drop per-minute demand counts no window still reads, rate-limited like the OTS check.
+
+        Kept for the longest global rolling window in the active model, and at
+        least :data:`_DEMAND_RETENTION_FLOOR`. Without an active model nothing
+        is dropped: what its windows need is unknown.
+        """
+        import asyncio
+
+        now = time.monotonic()
+        last = self._demand_prune_last
+        if last is not None and (now - last) < self._DEMAND_PRUNE_INTERVAL_SECONDS:
+            return
+        self._demand_prune_last = now
+
+        async def _prune() -> None:
+            from tollbooth.constraints.gate import global_call_windows
+
+            try:
+                chains = await (await self.pricing_resolver()).chains()
+                if chains is None:
+                    return
+                keep = max([_DEMAND_RETENTION_FLOOR, *(
+                    window for chain in chains for window in global_call_windows(chain)
+                )])
+                vault = await self.vault()
+                dropped = await vault.prune_demand(_demand_key(datetime.now(UTC) - keep))
+                if dropped:
+                    logger.info("Pruned %d demand window row(s)", dropped)
+            except Exception:
+                logger.warning("demand-window prune failed", exc_info=True)
+
+        asyncio.create_task(_prune())
 
     def fire_and_forget_supply_increment(self, tool_name: str) -> None:
         """Increment lifetime supply counter for a tool (non-blocking)."""

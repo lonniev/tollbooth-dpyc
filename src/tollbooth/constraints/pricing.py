@@ -39,7 +39,8 @@ class CouponConstraint(ToolConstraint):
       claimed the code yet.
     * Redemption present + window/caps OK → apply discount + record
       ``metadata["consume_coupon_id"]``. The runtime keeps the discount
-      only once it has reserved one use under the coupon's caps.
+      only once it has reserved one use under the coupon's caps, and the
+      gate reports the id only when the coupon lowered the call's price.
     * Redemption present but window closed / caps reached → neutral.
       An expired redemption isn't a denial; the patron just doesn't
       get the discount on this call.
@@ -384,7 +385,7 @@ class HappyHourConstraint(ToolConstraint):
                 allowed=True,
                 price_modifier=PriceModifier(
                     discount_percent=self.percent_off,
-                    discount_sats=self.max_discount,
+                    max_discount_sats=self.max_discount,
                     free=self.free,
                 ),
                 metadata={"happy_hour_active": True},
@@ -400,8 +401,8 @@ class HappyHourConstraint(ToolConstraint):
             parts.append("free")
         elif self.percent_off:
             parts.append(f"{self.percent_off}% off")
-        elif self.max_discount:
-            parts.append(f"{self.max_discount} sats off")
+            if self.max_discount:
+                parts.append(f"(at most {self.max_discount} sats)")
         return " ".join(parts)
 
     def to_dict(self) -> dict[str, Any]:
@@ -454,6 +455,6 @@ class HappyHourConstraint(ToolConstraint):
                 ParamSchema(name="repeats", type="string", required=False, default="weekly", description="never, weekly, biweekly, monthly, annually."),
                 ParamSchema(name="free", type="bool", required=False, default=False, description="Free during this window."),
                 ParamSchema(name="percent_off", type="float", required=False, default=0.0, description="Discount percentage (0-100)."),
-                ParamSchema(name="max_discount", type="int", required=False, default=0, description="Discount cap in api-sats. 0 = unlimited."),
+                ParamSchema(name="max_discount", type="int", required=False, default=0, description="Most api-sats percent_off may take off one call. 0 = no cap."),
             ],
         )

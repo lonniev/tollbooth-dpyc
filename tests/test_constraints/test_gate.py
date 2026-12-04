@@ -215,3 +215,67 @@ class TestCouponConsumeMarkers:
         denial, _eff, consumed = _walk(chain, 100, coupon_redemptions=rmap)
         assert denial is None
         assert consumed == [CID_A]  # only once
+
+
+def _coupon(cid: str) -> PipelineStep:
+    return PipelineStep(id=f"c-{cid[:4]}", type="coupon", params={"coupon_id": cid})
+
+
+def _redeemed(*coupons: tuple[str, float]) -> CouponRedemptionMap:
+    return CouponRedemptionMap(
+        entries=tuple((cid, _redemption(cid, discount_percent=pct)) for cid, pct in coupons),
+    )
+
+
+class TestACouponIsSpentOnlyWhenItLowersThePrice:
+    def test_a_call_already_free_spends_no_coupon_use(self):
+        denial, eff, consumed = _walk([_coupon(CID_A)], 0, coupon_redemptions=_redeemed((CID_A, 50.0)))
+        assert (denial, eff, consumed) == (None, 0, [])
+
+    def test_a_later_step_that_makes_the_call_free_leaves_the_coupon_unspent(self):
+        chain = [
+            _coupon(CID_A),
+            PipelineStep(
+                id="l1", type="loyalty_discount",
+                params={"threshold_consumed_api_sats": 0, "discount_percent": 100.0},
+            ),
+        ]
+        denial, eff, consumed = _walk(chain, 100, coupon_redemptions=_redeemed((CID_A, 50.0)))
+        assert (denial, eff, consumed) == (None, 0, [])
+
+    def test_of_two_coupons_only_the_one_that_lowers_the_price_is_spent(self):
+        chain = [_coupon(CID_A), _coupon(CID_B)]
+        rmap = _redeemed((CID_A, 100.0), (CID_B, 50.0))
+        denial, eff, consumed = _walk(chain, 100, coupon_redemptions=rmap)
+        assert (denial, eff, consumed) == (None, 0, [CID_A])
+
+    def test_a_discount_that_rounds_to_nothing_spends_nothing(self):
+        denial, eff, consumed = _walk([_coupon(CID_A)], 1, coupon_redemptions=_redeemed((CID_A, 50.0)))
+        assert (denial, eff, consumed) == (None, 1, [])
+
+    def test_a_partial_discount_is_a_benefit(self):
+        chain = [_coupon(CID_A), _coupon(CID_B)]
+        rmap = _redeemed((CID_A, 50.0), (CID_B, 50.0))
+        denial, eff, consumed = _walk(chain, 100, coupon_redemptions=rmap)
+        assert (denial, eff, consumed) == (None, 25, [CID_A, CID_B])
+
+
+class TestGlobalCallWindows:
+    def test_only_global_periodic_steps_name_a_window(self):
+        from datetime import timedelta
+
+        from tollbooth.constraints.gate import global_call_windows
+
+        chain = [
+            PipelineStep(id="g1", type="periodic_refresh", params={"max_per_window": 5, "window_duration": "PT1H"}),
+            PipelineStep(
+                id="g2", type="periodic_refresh",
+                params={"max_per_window": 5, "window_duration": "P1D", "scope": "global"},
+            ),
+            PipelineStep(
+                id="p1", type="periodic_refresh",
+                params={"max_per_window": 5, "window_duration": "PT5H", "scope": "per_patron"},
+            ),
+            _coupon(CID_A),
+        ]
+        assert global_call_windows(chain) == {timedelta(hours=1), timedelta(days=1)}

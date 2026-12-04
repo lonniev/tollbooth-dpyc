@@ -460,6 +460,32 @@ class NeonVault:
                 "increment_demand failed for %s/%s", tool_name, window_key,
             )
 
+    async def sum_demand(self, tool_name: str, first_key: str, last_key: str) -> int:
+        """Calls of a tool across the time windows ``first_key`` through ``last_key``.
+
+        Time window keys sort as text in time order. Unlike :meth:`get_demand`
+        an error raises: a step that limits by this count must know it.
+        """
+        result = await self._execute(
+            f"SELECT COALESCE(SUM(count), 0) AS calls FROM {self._t('tool_demand')} "
+            "WHERE tool_name = $1 AND window_key >= $2 AND window_key <= $3",
+            [tool_name, first_key, last_key],
+        )
+        rows = result.get("rows", [])
+        return int(rows[0]["calls"]) if rows else 0
+
+    async def prune_demand(self, before_key: str) -> int:
+        """Drop every tool's time-window counts older than ``before_key``.
+
+        Lifetime totals are keyed ``__total__``, which sorts after every time
+        key, so they are kept. Returns the number of rows dropped.
+        """
+        result = await self._execute(
+            f"DELETE FROM {self._t('tool_demand')} WHERE window_key < $1",
+            [before_key],
+        )
+        return int(result.get("rowCount", 0) or 0)
+
     # -- Anchor operations ---------------------------------------------------
 
     async def fetch_all_balances(self) -> list[tuple[str, str]]:

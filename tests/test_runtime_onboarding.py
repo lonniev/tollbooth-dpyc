@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from tollbooth.credential_templates import CredentialTemplate, FieldSpec
-from tollbooth.runtime import OperatorRuntime, register_standard_tools
+from tollbooth.runtime import OperatorRuntime, _demand_key, register_standard_tools
 from tollbooth.tool_identity import READS
 
 # ---------------------------------------------------------------------------
@@ -659,14 +660,19 @@ class TestInitialPricingModel:
 class TestDemandTracking:
     @pytest.mark.asyncio
     async def test_get_global_demand_returns_count(self) -> None:
-        """Returns hourly demand and lifetime total from vault."""
+        """The current UTC hour's per-minute counts, summed, and the lifetime total."""
+
         rt = _make_runtime()
         mock_vault = AsyncMock()
-        mock_vault.get_demand = AsyncMock(side_effect=[42, 100])
+        mock_vault.sum_demand = AsyncMock(return_value=42)
+        mock_vault.get_demand = AsyncMock(return_value=100)
         rt._vault = mock_vault
 
         result = await rt.get_global_demand("search")
         assert result == {"search": 42, "search:__total__": 100}
+        _, first, last = mock_vault.sum_demand.await_args.args
+        assert first == last[:-2] + "00"  # from the top of this hour to this minute
+        assert last <= _demand_key(datetime.now(UTC))
 
     @pytest.mark.asyncio
     async def test_get_global_demand_empty_on_error(self) -> None:
@@ -677,9 +683,7 @@ class TestDemandTracking:
         result = await rt.get_global_demand("search")
         assert result == {}
 
-    def test_demand_window_key_format(self) -> None:
-        """Window key is hourly ISO format."""
-        rt = _make_runtime()
-        key = rt._demand_window_key()
-        assert "T" in key
-        assert key.endswith(":00")
+    def test_demand_key_is_the_utc_minute_and_sorts_in_time_order(self) -> None:
+        at = datetime(2026, 12, 4, 9, 5, 59, tzinfo=UTC)
+        assert _demand_key(at) == "2026-12-04T09:05"
+        assert _demand_key(at) < _demand_key(at + timedelta(minutes=1)) < "__total__"

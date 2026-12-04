@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -45,6 +45,7 @@ class EnvironmentSnapshot:
     invocation_count: int = 0  # Per-patron total invocations for this tool
     global_demand: tuple[tuple[str, int], ...] = ()  # (tool_name, count) pairs
     daily_calls: tuple[tuple[str, int], ...] = ()  # (ISO day, patron's calls of this tool)
+    window_calls: tuple[tuple[int, int], ...] = ()  # (window seconds, every patron's calls of this tool)
 
     def calls_since(self, since: datetime) -> int:
         """The patron's calls of this tool on every day touching ``since`` or later.
@@ -54,6 +55,14 @@ class EnvironmentSnapshot:
         """
         first_day = since.date().isoformat()
         return sum(calls for day, calls in self.daily_calls if day >= first_day)
+
+    def global_calls_within(self, window: timedelta) -> int:
+        """Every patron's calls of this tool within the last ``window``, or 0 if not loaded."""
+        seconds = int(window.total_seconds())
+        for loaded, calls in self.window_calls:
+            if loaded == seconds:
+                return calls
+        return 0
 
     def demand_for(self, tool_name: str) -> int:
         """Return the global demand count for *tool_name*, or 0 if unknown."""
@@ -101,6 +110,7 @@ class PriceModifier:
     free: bool = False  # override to zero cost
     bonus_multiplier: float = 1.0  # e.g. 1.25 for 25% more value
     surge_multiplier: float = 1.0  # e.g. 1.5 for 50% surge markup
+    max_discount_sats: int = 0  # cap on the percent discount in api-sats (0 = no cap)
 
     def apply_to(self, base_price: int) -> int:
         """Apply this modifier to *base_price* and return the adjusted price.
@@ -111,7 +121,8 @@ class PriceModifier:
         - **surge_multiplier** increases the price (demand-driven markup).
         - **bonus_multiplier** decreases the price (loyalty/bulk reward — you
           get more value per sat, so the effective cost drops).
-        - **discount_percent** takes a percentage off the post-adjustment price.
+        - **discount_percent** takes a percentage off the post-adjustment price,
+          at most **max_discount_sats** when that is set.
         - **discount_sats** takes a flat amount off last.
         """
         if self.free:
@@ -122,7 +133,10 @@ class PriceModifier:
         if self.bonus_multiplier != 1.0:
             price = max(1, int(price / self.bonus_multiplier))
         if self.discount_percent > 0:
-            price = max(0, price - int(price * self.discount_percent / 100))
+            discount = int(price * self.discount_percent / 100)
+            if self.max_discount_sats > 0:
+                discount = min(discount, self.max_discount_sats)
+            price = max(0, price - discount)
         if self.discount_sats > 0:
             price = max(0, price - self.discount_sats)
         return price
@@ -139,6 +153,8 @@ class PriceModifier:
             d["bonus_multiplier"] = self.bonus_multiplier
         if self.surge_multiplier != 1.0:
             d["surge_multiplier"] = self.surge_multiplier
+        if self.max_discount_sats:
+            d["max_discount_sats"] = self.max_discount_sats
         return d
 
     @classmethod
@@ -149,6 +165,7 @@ class PriceModifier:
             free=bool(data.get("free", False)),
             bonus_multiplier=float(data.get("bonus_multiplier", 1.0)),
             surge_multiplier=float(data.get("surge_multiplier", 1.0)),
+            max_discount_sats=int(data.get("max_discount_sats", 0)),
         )
 
 

@@ -109,3 +109,22 @@ async def test_a_call_that_cannot_pay_gives_its_use_back():
     [denied] = await _burst(coupons, calls=1, cost=20, balance=5)
     assert denied["error_code"] == ErrorCode.INSUFFICIENT_BALANCE
     assert coupons.use_count[PATRON] == 0 and coupons.times_redeemed == 0
+
+
+@pytest.mark.asyncio
+async def test_a_call_already_free_before_the_coupon_takes_none_of_its_uses():
+    from tollbooth.pricing_model import PipelineStep
+
+    free_for_regulars = PipelineStep(
+        id="l1", type="loyalty_discount",
+        params={"threshold_consumed_api_sats": 0, "discount_percent": 100.0},
+    )
+    coupons = CountingCoupons(uses_per_patron=1)
+    registry = _registry("read_tool")
+    tid = next(iter(registry))
+    rt = _runtime(registry, resolver=FakeResolver(cost=20, chain=[free_for_regulars]), coupons=coupons)
+    rt._ledger_cache = FakeLedgerCache(1000)
+    with _PASS_PROOF:
+        charged = await rt.debit_or_deny(tid, PATRON)
+    assert charged == 0
+    assert coupons.times_redeemed == 0 and coupons.use_count == {}
