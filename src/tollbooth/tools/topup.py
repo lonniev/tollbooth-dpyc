@@ -340,7 +340,9 @@ def register(
         No proof of npub ownership is needed to get a URL, as none is needed to
         pay someone's Lightning address: the credits land on the npub given,
         and the URL's replies carry no balance. Reading a balance or invoice
-        history still needs that proof.
+        history still needs that proof. A low-balance warning or an
+        insufficient-balance error also names this tool, as an equal option
+        alongside purchase_credits and check_payment.
 
         Free — no credits required to call.
 

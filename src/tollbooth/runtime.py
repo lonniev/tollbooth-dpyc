@@ -62,12 +62,28 @@ from tollbooth.credential_meta import CredentialFieldDetail
 from tollbooth.identity_proof import require_held_grant
 from tollbooth.oauth_situation import OAuthSituation
 from tollbooth.tool_identity import capability_uuid
+from tollbooth.topup_guidance import topup_command
 from tollbooth.vault_backend import LedgerUnavailableError, LedgerWriteError
 
 #: "401" as a status on its own; inside an id or an amount ("a4016584", "2401 sats") it is not one.
 _HTTP_401 = re.compile(r"(?<![0-9a-z])401(?![0-9a-z])")
 
 logger = logging.getLogger(__name__)
+
+
+def _insufficient_balance_next_steps(npub: str, shortfall: int) -> list[str]:
+    """What an agent should do when a paid call was refused for lack of credits."""
+    from tollbooth.constants import MAX_INVOICE_SATS
+
+    amount = min(max(shortfall, 1000), MAX_INVOICE_SATS)
+    return [
+        f"purchase_credits(amount_sats=<at least {shortfall}>, npub={npub})",
+        "Pay the returned Lightning invoice",
+        "check_payment(invoice_id=<from purchase_credits>) to confirm settlement",
+        f"{topup_command(npub, amount)}  # free, no npub proof; an L402 URL that funds that npub",
+        "GET the returned topup_url, pay the Lightning invoice, retry with the preimage",
+    ]
+
 
 #: `(tool_id, effective_sats)` — what `debit_or_deny` actually charged for the
 #: call running in THIS task.
@@ -1892,15 +1908,13 @@ class OperatorRuntime:
                 "error_code": ErrorCode.INSUFFICIENT_BALANCE,
                 "error": (
                     f"Insufficient balance: {bal} sats "
-                    f"available, {effective_cost} required for {name}."
+                    f"available, {effective_cost} required for {name}. "
+                    "Top up with purchase_credits then check_payment, "
+                    "or with request_topup_url."
                 ),
                 "balance_sats": bal,
                 "cost_sats": effective_cost,
-                "next_steps": [
-                    f"purchase_credits(amount_sats=<at least {effective_cost - bal}>, npub=<patron_npub>)",
-                    "Pay the returned Lightning invoice",
-                    "check_payment(invoice_id=<from purchase_credits>) to confirm settlement",
-                ],
+                "next_steps": _insufficient_balance_next_steps(npub, effective_cost - bal),
             }
         return effective_cost
 
@@ -3595,7 +3609,7 @@ class OperatorRuntime:
             npub = resolve_npub(npub)
             cache = await self.ledger_cache()
             warning = compute_low_balance_warning(
-                await cache.get(npub), seed_balance_sats,
+                await cache.get(npub), seed_balance_sats, npub=npub,
             )
             if warning:
                 result["low_balance_warning"] = warning
