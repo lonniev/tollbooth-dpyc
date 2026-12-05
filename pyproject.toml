@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "pynostr==0.7.0",
     # AES-256-GCM in vault_encryption.py is sourced from `cryptography`. Pinning
     # an explicit floor keeps a fresh install from transitively pulling an older
