@@ -44,7 +44,7 @@ holder auth switched on.
 ## 3. Flow
 
 ```
-request_topup_url(npub, amount_sats)            proof-gated like purchase_credits
+request_topup_url(npub, amount_sats)            no proof of npub ownership: see 3a
   → URL host from the registry's service_url    before anything is invoiced or certified
   → buy_credits()                               the purchase_credits path, unchanged
   → mint L402 macaroon over the invoice         payment hash from the BOLT11
@@ -60,13 +60,13 @@ GET /topup?token=…   Authorization: L402 <b64 macaroon>:<hex preimage>
   presented macaroon == this URL's token?       else: answer this URL's challenge
   sha256(preimage) == payment hash?             else 401, BTCPay is not asked
   → settle_payment()                            the check_payment path, unchanged
-  ← 200 {credits_granted, balance_api_sats, invoice_id}
+  ← 200 {status, credits_granted, invoice_id, message}   no balance: see 3a
 ```
 
 | Status | When |
 |---|---|
 | 402 | no proof yet (or proof for a different token): here is the challenge |
-| 200 | settled and credited (`credits_granted: 0` when already credited) |
+| 200 | settled and credited: `status: credited`, or `already_credited` with `credits_granted: 0` |
 | 400 | token missing, malformed or forged |
 | 401 | preimage does not match the payment hash |
 | 403 | the invoice was not created for the token's npub |
@@ -74,6 +74,42 @@ GET /topup?token=…   Authorization: L402 <b64 macaroon>:<hex preimage>
 | 503 | BTCPay or vault unreachable, or paid but not yet `Settled` (`Retry-After`; a retry-later answer, kept on purpose) |
 
 Every response carries `Cache-Control: no-store`.
+
+### 3a. Who may ask, and what comes back
+
+**No proof of npub ownership to get a URL.** `request_topup_url` used to call
+`require_caller_or_peer(npub)`, like `purchase_credits`. It no longer does. Anyone
+may ask for a URL for any npub, as anyone may ask a Lightning address for an
+invoice. That is safe because credits only land on the npub in the macaroon
+(`settle_payment` also checks the invoice's owner), and a payer gets nothing back
+but a receipt. The npub is still validated (`resolve_npub`).
+
+The proof was enforced in one place: that call at the top of the tool body. There
+is no decorator, capability table or exempt list for it, so removing it is the
+whole change. The peer-grant machinery stays: `check_balance`, `purchase_credits`,
+`check_payment` and `account_statement` still use `require_caller_or_peer`, and
+every other patron tool still uses `require_caller_proof`.
+
+**A caller who has proven nothing reads back only the payment.**
+
+| Response | Carries | No longer carries |
+|---|---|---|
+| 200 | `success`, `status` (`credited` / `already_credited`), `invoice_id`, `credits_granted`, `message` | `balance_api_sats` |
+| 402 | `amount_sats`, `invoice_id`, `lightning_invoice`, plus the L402 header (the invoice being paid) | |
+| 400, 401, 403, 410, 503 | `success`, `error_code`, one fixed sentence | the cause behind a 503 (BTCPay's, the vault's or the ledger's own error text), and the 410's pointer to `purchase_credits` |
+| tool result, success | `topup_url`, `expires_at`, `invoice_id`, `amount_sats`, `message` | |
+| tool result, failure | `error_code` and a fixed sentence | `Authority certification failed: …`, `BTCPay error: …`, the Authority's name and npub, `next_steps` |
+| tool result, no Lightning invoice yet | `invoice_id`, `amount_sats`, `checkout_link` | the rest of the purchase result |
+
+The cause of a failure goes to the Operator's log instead.
+
+**Checked before a certificate is bought.** The amount (`invoice_amount_error`, the
+same check `purchase_credits` makes at invoice time), the registry URL and the
+signing key. Without proof these are cheap for anyone to trigger, and in certified
+mode the fee is ad valorem: an amount over the cap used to be certified (and
+charged) before the invoice refused it.
+
+**No rate limit** (a decision, not an omission). See "Mint spam" in section 7.
 
 ## 4. Reuse: no second payment system
 
@@ -221,7 +257,7 @@ gets `503 operator_unconfigured`.
 | **BTCPay unreachable** | Fails closed: 503 + `Retry-After`, nothing credited. A later retry credits. |
 | **Paid but not yet `Settled`** | 503 `settlement_pending`, `Retry-After: 5`. The preimage alone never credits; BTCPay's word does. |
 | **URL leak** before payment | The holder can only pay the patron's invoice, so this reduces to a gift. |
-| **Mint spam** | Each URL is a real invoice and, in certified mode, a real `certify_credits` at the Authority, exactly like `purchase_credits` today (see 4b). It's proof-gated the same way. |
+| **Mint spam** | Each URL is a real invoice and, in certified mode, a real `certify_credits` at the Authority (see 4b), as `purchase_credits` is. Unlike `purchase_credits`, the URL is not proof-gated and has no rate limit, so anyone can make an Operator spend fee: ceil(2% of `amount_sats`), minimum 10 sats by default, up to 20,000 sats for a 1,000,000-sat invoice, and never refunded when the invoice goes unpaid. Direct-mode Authorities pay no fee. Each invoice also leaves a pending record on the named npub's ledger. A chosen risk. |
 
 ## 8. Alternatives (complementary, not competing)
 

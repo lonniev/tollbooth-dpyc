@@ -88,6 +88,10 @@ class ErrorCode:
     # registry's service_url for this operator is missing or unusable. Nothing
     # was invoiced or certified.
     TOPUP_URL_UNAVAILABLE = "topup_url_unavailable"
+    # request_topup_url could not get an invoice made (BTCPay, the vault or the
+    # Authority failed). The cause is logged, not handed to a caller who may
+    # have proven nothing.
+    TOPUP_UNAVAILABLE = "topup_unavailable"
 
     # Generic execution
     TOOL_EXECUTION_FAILED = "tool_execution_failed"

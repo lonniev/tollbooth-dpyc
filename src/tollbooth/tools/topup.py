@@ -8,7 +8,7 @@ instead, and a plain GET on that URL is where the 402 lives::
     GET  /topup?token=…                     → 402  WWW-Authenticate: L402 macaroon="…", invoice="lnbc…"
     (client pays the BOLT11, learns the preimage)
     GET  /topup?token=…  Authorization: L402 <macaroon>:<preimage>
-                                            → 200  {"credits_granted": …, "balance_api_sats": …}
+                                            → 200  {"status": "credited", "credits_granted": …, …}
 
 Nothing here is a second payment system. The invoice is the one
 ``purchase_credits`` makes (``buy_credits``: certify-up, BTCPay invoice,
@@ -19,6 +19,14 @@ which invoice, for whom, how much and until when — signed with a key derived
 from the operator's nsec (``tollbooth.l402``). A valid preimage is checked
 first, but BTCPay's word that the invoice settled is what credits; when BTCPay
 cannot be reached, nothing is credited.
+
+Anyone may ask for a URL for any npub, as anyone may ask for a Lightning
+address's invoice: no proof of npub ownership is needed, because the credit can
+only land on the npub the macaroon names. What a caller who has proven nothing
+may read back is therefore kept to the payment itself: the invoice, what the
+credit was, and whether it was already made. Never a balance, ledger entry or
+identity, and never a backend's own error text. Every other patron tool still
+asks for proof.
 
 The URL's host is the operator's own, taken from the registry's ``service_url``
 for its npub (the MCP endpoint, ``https://<host>/mcp``): the route lives on the
@@ -32,6 +40,7 @@ gateway and never reaches the app, which no L402 client needs.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -43,7 +52,13 @@ from tollbooth.bolt11 import decode
 from tollbooth.btcpay_client import BTCPayError
 from tollbooth.constants import ErrorCode
 from tollbooth.runtime import resolve_npub
-from tollbooth.tools.credits import _fetch_bolt11, _invoice_owner, buy_credits, settle_payment
+from tollbooth.tools.credits import (
+    _fetch_bolt11,
+    _invoice_owner,
+    buy_credits,
+    invoice_amount_error,
+    settle_payment,
+)
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -56,10 +71,19 @@ if TYPE_CHECKING:
 #: such a retry still credits; the ledger never credits an invoice twice.
 SETTLE_GRACE_SECONDS = 3600
 
+logger = logging.getLogger(__name__)
+
 ROUTE_PATH = "/topup"
 _MCP_PATH = "/mcp"
 
 _NO_STORE = {"Cache-Control": "no-store"}
+
+# What the route and the tool say to a caller who has proven nothing. Fixed
+# text: the cause of a failure goes to the log, not to the caller.
+_NOT_THIS_ACCOUNT = "This invoice was not created for that account."
+_INVOICE_DEAD = "This invoice can no longer be paid. Request a new top-up URL."
+_UNCONFIRMED = "The payment could not be confirmed right now. Retrying is safe."
+_RETRY_LATER = {"Retry-After": "10"}
 
 
 def _json(status: int, body: dict[str, Any], headers: dict[str, str] | None = None) -> Response:
@@ -127,12 +151,38 @@ async def _service_base_url(rt: OperatorRuntime) -> str:
     return rt._topup_base_url
 
 
+def _refusal(bought: dict[str, Any]) -> dict[str, Any]:
+    """What a caller who has proven nothing learns of a purchase that failed.
+
+    That it failed and, for the one case that is a kind "be patient", why. Not
+    BTCPay's, the Authority's or the vault's own text, which says more about
+    this operator than a stranger needs; that goes to the log.
+    """
+    logger.warning("top-up invoice refused: %s", bought.get("error"))
+    if bought.get("error_code") == ErrorCode.AUTHORITY_INSUFFICIENT_BALANCE:
+        return {
+            "success": False, "error_code": ErrorCode.AUTHORITY_INSUFFICIENT_BALANCE,
+            "error": "This service cannot take a new top-up right now. Please try again soon.",
+        }
+    return {
+        "success": False, "error_code": ErrorCode.TOPUP_UNAVAILABLE,
+        "error": "No invoice could be made right now. Please try again shortly.",
+    }
+
+
 async def mint_topup_url(
     rt: OperatorRuntime, npub: str, amount_sats: int, *, slug: str, service_name: str,
 ) -> dict[str, Any]:
-    """Invoice *npub* through the standard purchase path and wrap it in a payable URL."""
+    """Invoice *npub* through the standard purchase path and wrap it in a payable URL.
+
+    Asked of anyone, so everything that can be checked for free is checked
+    before a certificate is bought: the amount, the URL, the signing key.
+    """
+    if (refusal := invoice_amount_error(amount_sats)) is not None:
+        return {"success": False, "error": refusal}
     try:
         base_url = await _service_base_url(rt)
+        root_key = _root_key(rt)
     except ValueError as exc:
         # Before anything is invoiced or certified: a URL we cannot name would
         # leave a paid-for certificate and an invoice nobody can reach.
@@ -141,21 +191,26 @@ async def mint_topup_url(
             "error_code": ErrorCode.TOPUP_URL_UNAVAILABLE,
             "error": f"No payable URL could be made: {exc}. Use purchase_credits instead.",
         }
+    except RuntimeError as exc:
+        logger.warning("top-up URL not made: %s", exc)
+        return _refusal({})
     bought = await buy_credits(rt, npub, amount_sats, slug=slug, service_name=service_name)
     if not bought.get("success"):
-        return bought
+        return _refusal(bought)
     bolt11 = bought.get("lightning_invoice")
     if not bolt11:
-        # The invoice exists; only the L402 wrapper is missing. Hand back what
-        # purchase_credits would have, so the patron can still pay it.
+        # The invoice exists; only the L402 wrapper is missing. Hand back where
+        # to pay it, so the patron can still.
         return {
-            **bought, "success": False, "error_code": "lightning_invoice_unavailable",
+            "success": False, "error_code": "lightning_invoice_unavailable",
             "error": "BTCPay has not produced a Lightning invoice yet, so no L402 URL "
                      "could be made. Pay at checkout_link, then call check_payment.",
+            "invoice_id": bought["invoice_id"], "amount_sats": bought["amount_sats"],
+            "checkout_link": bought["checkout_link"],
         }
     invoice = decode(bolt11)
     token = l402.mint(
-        _root_key(rt),
+        root_key,
         payment_hash=bytes.fromhex(invoice.payment_hash),
         npub=npub, invoice_id=bought["invoice_id"], amount_sats=bought["amount_sats"],
         valid_until=invoice.expires_at + SETTLE_GRACE_SECONDS,
@@ -182,17 +237,16 @@ async def _challenge(rt: OperatorRuntime, token: l402.L402Token) -> Response:
         invoice = await cashier.get_invoice(token.invoice_id)
     except (BTCPayError, ValueError, RuntimeError):
         return _problem(503, "btcpay_unavailable", "BTCPay could not be reached. Try again shortly.",
-                        {"Retry-After": "10"})
+                        _RETRY_LATER)
     if _invoice_owner(invoice) != token.npub:
-        return _problem(403, "invoice_owner_mismatch", "This invoice was not created for that account.")
+        return _problem(403, "invoice_owner_mismatch", _NOT_THIS_ACCOUNT)
     status = invoice.get("status")
     if status in ("Expired", "Invalid"):
-        return _problem(410, "invoice_" + str(status).lower(),
-                        "This invoice can no longer be paid. Request a new top-up URL.")
+        return _problem(410, "invoice_" + str(status).lower(), _INVOICE_DEAD)
     bolt11 = await _fetch_bolt11(cashier, token.invoice_id)
     if not bolt11:
         return _problem(503, "btcpay_unavailable", "BTCPay has no Lightning invoice ready. Try again shortly.",
-                        {"Retry-After": "10"})
+                        _RETRY_LATER)
     return _json(
         402,
         {"success": False, "error_code": "payment_required", "amount_sats": token.amount_sats,
@@ -207,22 +261,26 @@ async def _redeem(
     result = await settle_payment(
         rt, token.npub, token.invoice_id, slug=slug, service_name=service_name)
     if result.get("error_code") == "invoice_owner_mismatch":
-        return _problem(403, "invoice_owner_mismatch", result["error"])
+        return _problem(403, "invoice_owner_mismatch", _NOT_THIS_ACCOUNT)
     if not result.get("success"):
         # BTCPay unreachable, the vault cold, or anything else that did not
-        # persist a credit: fail closed, and say a retry is safe.
-        return _problem(503, result.get("error_code") or "settle_unavailable",
-                        result.get("error", "Could not confirm the payment."), {"Retry-After": "10"})
+        # persist a credit: fail closed, and say a retry is safe. What went
+        # wrong is for the operator's log.
+        logger.warning("top-up %s not settled: %s", token.invoice_id, result.get("error"))
+        return _problem(503, result.get("error_code") or "settle_unavailable", _UNCONFIRMED, _RETRY_LATER)
     status = result.get("status")
     if status == "Settled":
+        # The payment's own receipt: no balance, ledger entry or identity.
+        credited = result.get("credits_granted", 0)
         return _json(200, {
-            "success": True, "invoice_id": token.invoice_id,
-            "credits_granted": result.get("credits_granted", 0),
-            "balance_api_sats": result.get("balance_api_sats"),
+            "success": True,
+            "status": "credited" if credited else "already_credited",
+            "invoice_id": token.invoice_id,
+            "credits_granted": credited,
             "message": result.get("message", ""),
         })
     if status in ("Expired", "Invalid"):
-        return _problem(410, "invoice_" + str(status).lower(), result.get("message", ""))
+        return _problem(410, "invoice_" + str(status).lower(), _INVOICE_DEAD)
     # The preimage is real but BTCPay has not marked the invoice settled yet.
     return _problem(503, "settlement_pending",
                     "Payment seen but not yet settled at BTCPay. Retry shortly.", {"Retry-After": "5"})
@@ -279,8 +337,10 @@ def register(
         URL that answers HTTP 402 with an L402 challenge for it. Any L402
         client can pay it and retry with its proof of payment to credit the
         balance; check_payment with the returned invoice_id credits it too.
-        Proof of npub ownership is required; a peer the patron approved may
-        request one for them.
+        No proof of npub ownership is needed to get a URL, as none is needed to
+        pay someone's Lightning address: the credits land on the npub given,
+        and the URL's replies carry no balance. Reading a balance or invoice
+        history still needs that proof.
 
         Free — no credits required to call.
 
@@ -288,13 +348,11 @@ def register(
             npub: The Nostr public key (npub1...) the credits will fund.
             amount_sats: Satoshis to top up (default 1000).
         """
-        if err := await rt.require_caller_or_peer(npub):
-            return err
         try:
             npub = resolve_npub(npub)
-            return await mint_topup_url(rt, npub, amount_sats, slug=slug, service_name=service_name)
-        except (ValueError, RuntimeError) as e:
+        except ValueError as e:
             return {"success": False, "error": str(e)}
+        return await mint_topup_url(rt, npub, amount_sats, slug=slug, service_name=service_name)
 
     @mcp.custom_route(ROUTE_PATH, methods=["GET"])
     async def _topup(request: Request) -> Response:

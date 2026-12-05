@@ -319,7 +319,7 @@
           "open_world_hint": true,
           "read_only_hint": false
         },
-        "description": "Get a payable HTTPS URL for a credit top-up, for HTTP 402 (L402) clients.\n\nCreates the same Lightning invoice purchase_credits does and returns a\nURL that answers HTTP 402 with an L402 challenge for it. Any L402\nclient can pay it and retry with its proof of payment to credit the\nbalance; check_payment with the returned invoice_id credits it too.\nProof of npub ownership is required; a peer the patron approved may\nrequest one for them.\n\nFree \u2014 no credits required to call.",
+        "description": "Get a payable HTTPS URL for a credit top-up, for HTTP 402 (L402) clients.\n\nCreates the same Lightning invoice purchase_credits does and returns a\nURL that answers HTTP 402 with an L402 challenge for it. Any L402\nclient can pay it and retry with its proof of payment to credit the\nbalance; check_payment with the returned invoice_id credits it too.\nNo proof of npub ownership is needed to get a URL, as none is needed to\npay someone's Lightning address: the credits land on the npub given,\nand the URL's replies carry no balance. Reading a balance or invoice\nhistory still needs that proof.\n\nFree \u2014 no credits required to call.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2196,7 +2196,7 @@
           "open_world_hint": true,
           "read_only_hint": false
         },
-        "description": "Get a payable HTTPS URL for a credit top-up, for HTTP 402 (L402) clients.\n\nCreates the same Lightning invoice purchase_credits does and returns a\nURL that answers HTTP 402 with an L402 challenge for it. Any L402\nclient can pay it and retry with its proof of payment to credit the\nbalance; check_payment with the returned invoice_id credits it too.\nProof of npub ownership is required; a peer the patron approved may\nrequest one for them.\n\nFree \u2014 no credits required to call.",
+        "description": "Get a payable HTTPS URL for a credit top-up, for HTTP 402 (L402) clients.\n\nCreates the same Lightning invoice purchase_credits does and returns a\nURL that answers HTTP 402 with an L402 challenge for it. Any L402\nclient can pay it and retry with its proof of payment to credit the\nbalance; check_payment with the returned invoice_id credits it too.\nNo proof of npub ownership is needed to get a URL, as none is needed to\npay someone's Lightning address: the credits land on the npub given,\nand the URL's replies carry no balance. Reading a balance or invoice\nhistory still needs that proof.\n\nFree \u2014 no credits required to call.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {

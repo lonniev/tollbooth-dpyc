@@ -58,7 +58,7 @@ _LISTED = object()
 
 
 class Harness:
-    def __init__(self, service=_LISTED) -> None:
+    def __init__(self, service=_LISTED, *, proof_enforced: bool = False) -> None:
         self.store = FakeBTCPayStore()
         rt = OperatorRuntime(tool_registry=dict(STANDARD_IDENTITIES), purchase_mode="direct",
                              service_name="Test Op", nsec_env_var="__UNUSED__")
@@ -66,7 +66,12 @@ class Harness:
         rt._operator_npub = OPERATOR_KEY.public_key.bech32()
         rt._cashier = self.store.client()
         rt._ledger_cache = memory_cache()
-        rt.require_caller_or_peer = AsyncMock(return_value=None)  # proof passes
+        if proof_enforced:
+            # The real gate, on a request that proves no npub (no NIP-98 signature, no holder wallet).
+            rt.proof_grant_revocations = AsyncMock(return_value=SimpleNamespace(
+                is_revoked=AsyncMock(return_value=False), revoked_before=AsyncMock(return_value=None)))
+        else:
+            rt.require_caller_or_peer = AsyncMock(return_value=None)  # proof passes
         rt.resolve_expiry = AsyncMock(return_value=Expiry("never"))
         self.dm = MagicMock()
         rt.courier = AsyncMock(return_value=SimpleNamespace(_exchange=SimpleNamespace(send_dm=self.dm)))
@@ -157,9 +162,9 @@ async def test_a_paid_retry_credits_exactly_once(h):
     again = await h.get(r["topup_url"], proof)
 
     assert first.status_code == 200
-    assert first.json()["credits_granted"] == 1200 and first.json()["balance_api_sats"] == 1200
+    assert first.json()["credits_granted"] == 1200 and first.json()["status"] == "credited"
     assert again.status_code == 200
-    assert again.json()["credits_granted"] == 0 and again.json()["balance_api_sats"] == 1200
+    assert again.json()["credits_granted"] == 0 and again.json()["status"] == "already_credited"
     assert await h.balance() == 1200
     h.dm.assert_called_once()  # the same thank-you check_payment sends, once
 
