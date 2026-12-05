@@ -453,8 +453,8 @@ class HappyHourConstraint(ToolConstraint):
                 ParamSchema(name="days_of_week", type="string", required=False, description="Weekday numbers (0=Mon..6=Sun)."),
                 ParamSchema(name="apply_on", type="string", required=False, description="Recurrence start date (YYYY-MM-DD)."),
                 ParamSchema(name="repeats", type="string", required=False, default="weekly", description="never, weekly, biweekly, monthly, annually."),
-                ParamSchema(name="free", type="bool", required=False, default=False, description="Free during this window."),
+                ParamSchema(name="free", type="bool", required=False, default=False, description="Free during this window. A free call stays fully free even when max_discount is set."),
                 ParamSchema(name="percent_off", type="float", required=False, default=0.0, description="Discount percentage (0-100)."),
-                ParamSchema(name="max_discount", type="int", required=False, default=0, description="Most api-sats percent_off may take off one call. 0 = no cap."),
+                ParamSchema(name="max_discount", type="int", required=False, default=0, description="Most api-sats percent_off may take off one call. 0 = no cap. Does not cap a free happy hour; free stays fully free."),
             ],
         )

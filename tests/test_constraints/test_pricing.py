@@ -435,6 +435,9 @@ class TestHappyHourMaxDiscount:
     def test_is_not_a_flat_discount_of_its_own(self):
         assert self._price(100, max_discount=10) == 100
 
+    def test_a_free_happy_hour_stays_fully_free(self):
+        assert self._price(100, free=True, max_discount=10) == 0
+
     def test_describe_says_the_cap(self):
         c = HappyHourConstraint(in_effect="11:00", until="14:00", percent_off=50.0, max_discount=10)
         assert c.describe() == "Happy hour 11:00-14:00 UTC: 50.0% off (at most 10 sats)"

@@ -51,8 +51,6 @@ def global_call_windows(chain: list[PipelineStep]) -> set[timedelta]:
     """The rolling windows whose calls by every patron a step in *chain* decides by."""
     windows: set[timedelta] = set()
     for step in chain:
-        if step.type != "periodic_refresh":
-            continue
         try:
             constraint = load_constraint({"type": step.type, **step.params})
         except ConfigError:

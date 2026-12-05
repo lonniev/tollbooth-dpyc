@@ -261,7 +261,7 @@ class TestACouponIsSpentOnlyWhenItLowersThePrice:
 
 
 class TestGlobalCallWindows:
-    def test_only_global_periodic_steps_name_a_window(self):
+    def test_global_periodic_and_surge_steps_name_a_window(self):
         from datetime import timedelta
 
         from tollbooth.constraints.gate import global_call_windows
@@ -276,6 +276,26 @@ class TestGlobalCallWindows:
                 id="p1", type="periodic_refresh",
                 params={"max_per_window": 5, "window_duration": "PT5H", "scope": "per_patron"},
             ),
+            PipelineStep(
+                id="s1", type="surge_pricing",
+                params={"max_capacity": 10, "window": "15m", "tiers": [{"capacity_pct": 0.5, "multiplier": 2.0}]},
+            ),
             _coupon(CID_A),
         ]
-        assert global_call_windows(chain) == {timedelta(hours=1), timedelta(days=1)}
+        assert global_call_windows(chain) == {
+            timedelta(hours=1), timedelta(days=1), timedelta(minutes=15),
+        }
+
+    def test_a_bad_surge_window_is_skipped(self):
+        from datetime import timedelta
+
+        from tollbooth.constraints.gate import global_call_windows
+
+        chain = [
+            PipelineStep(
+                id="s1", type="surge_pricing",
+                params={"max_capacity": 10, "window": "1s", "tiers": [{"capacity_pct": 0.5, "multiplier": 2.0}]},
+            ),
+            PipelineStep(id="g1", type="periodic_refresh", params={"max_per_window": 5, "window_duration": "PT1H"}),
+        ]
+        assert global_call_windows(chain) == {timedelta(hours=1)}

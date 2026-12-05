@@ -506,7 +506,7 @@ Each tool in the pricing model owns its own ordered constraint **chain** (`tools
 |-----------|---------|
 | `free_trial` | The patron's first N calls of the tool are free |
 | `happy_hour` | Free or `percent_off` during a recurring time window; `max_discount` caps the discount in api-sats (0 = no cap) |
-| `surge_pricing` | Multiplies the price by tier as calls of the tool by every patron in the current UTC hour approach `max_capacity` |
+| `surge_pricing` | Multiplies the price by tier as calls of the tool by every patron in a rolling `window` (short form: `15m`, `1h`, `24h`; default `1h`) approach `max_capacity` |
 | `temporal_window` | Allows calls only within a time-of-day / day-of-week window |
 | `finite_supply` | Caps lifetime calls of the tool, per patron or across all patrons |
 | `periodic_refresh` | Caps calls of the tool in a rolling ISO-8601 window (`window_duration`), per patron or across all patrons |
@@ -518,7 +518,7 @@ Each tool in the pricing model owns its own ordered constraint **chain** (`tools
 
 **Scoping:** A step applies to its own tool only, since the chain belongs to that tool. A step's `patron_npubs` (max 10) limits it to those patrons; a step without it applies to every patron.
 
-**Counts:** Per-patron steps count the patron's own calls from their ledger. Global steps count every patron's calls from per-minute demand counters, kept at least a day and as long as the longest global window in the active model. When a count a step needs can't be read, the call is refused without charging.
+**Counts:** Per-patron steps count the patron's own calls from their ledger. Global steps (`periodic_refresh` with global scope, and `surge_pricing`) count every patron's calls from per-minute demand counters, kept at least a day and as long as the longest of those windows in the active model. When a count a step needs can't be read, the call is refused without charging.
 
 ### TrancheLifetime
 

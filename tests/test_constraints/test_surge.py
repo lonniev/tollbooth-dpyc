@@ -1,6 +1,6 @@
 """Tests for SurgePricingConstraint."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -11,17 +11,18 @@ from tollbooth.constraints.base import (
     PatronIdentity,
     PriceModifier,
 )
-from tollbooth.constraints.surge import SurgePricingConstraint
+from tollbooth.constraints.config import ConfigError, load_constraint
+from tollbooth.constraints.surge import SurgePricingConstraint, parse_short_window
 
 
-def _ctx(tool: str = "fetch", demand: int = 0) -> ConstraintContext:
+def _ctx(tool: str = "fetch", demand: int = 0, window: int = 3600) -> ConstraintContext:
     return ConstraintContext(
         ledger=LedgerSnapshot(balance_api_sats=100),
         patron=PatronIdentity(npub="npub1test"),
         env=EnvironmentSnapshot(
             utc_now=datetime.now(UTC),
             tool_name=tool,
-            global_demand=((tool, demand),),
+            window_calls=((window, demand),),
         ),
     )
 
@@ -149,6 +150,78 @@ class TestSurgePricingConstraint:
                 "max_capacity": 0,
                 "tiers": [{"capacity_pct": 0.5, "multiplier": 2.0}],
             })
+
+
+
+class TestParseShortWindow:
+    def test_accepted_units(self):
+        assert parse_short_window("15m") == timedelta(minutes=15)
+        assert parse_short_window("1h") == timedelta(hours=1)
+        assert parse_short_window("24h") == timedelta(hours=24)
+        assert parse_short_window("3d") == timedelta(days=3)
+
+    def test_units_are_case_insensitive(self):
+        assert parse_short_window("15M") == timedelta(minutes=15)
+        assert parse_short_window("1H") == timedelta(hours=1)
+        assert parse_short_window("2D") == timedelta(days=2)
+
+    def test_a_bad_format_is_a_config_error(self):
+        for bad in ("1", "1s", "PT1H", "1hr", "h", "0h", "1.5h", " 1h", "1 h"):
+            with pytest.raises(ConfigError, match="Invalid surge window"):
+                parse_short_window(bad)
+
+    def test_load_constraint_rejects_a_bad_window(self):
+        with pytest.raises(ConfigError, match="Invalid surge window"):
+            load_constraint({
+                "type": "surge_pricing",
+                "max_capacity": 100,
+                "window": "1s",
+                "tiers": [{"capacity_pct": 0.5, "multiplier": 1.5}],
+            })
+
+
+class TestSurgeRollingWindow:
+    def test_absent_window_defaults_to_one_hour(self):
+        c = SurgePricingConstraint.from_dict({
+            "type": "surge_pricing",
+            "max_capacity": 100,
+            "tiers": [{"capacity_pct": 0.5, "multiplier": 1.5}],
+        })
+        assert c.window == "1h"
+        assert c.global_window == timedelta(hours=1)
+
+    def test_reads_its_own_window_and_ignores_another(self):
+        c = SurgePricingConstraint.from_dict({
+            "type": "surge_pricing",
+            "max_capacity": 100,
+            "window": "15m",
+            "tiers": [{"capacity_pct": 0.5, "multiplier": 1.5}],
+        })
+        ctx = _ctx(demand=80, window=3600)  # a 1h count high enough to surge
+        # overwrite with both windows: 15m is quiet, 1h is busy
+        ctx = ConstraintContext(
+            ledger=ctx.ledger,
+            patron=ctx.patron,
+            env=EnvironmentSnapshot(
+                utc_now=ctx.env.utc_now,
+                tool_name="fetch",
+                window_calls=((900, 10), (3600, 80)),
+            ),
+        )
+        result = c.evaluate(ctx)
+        assert result.price_modifier is None  # 10 / 100 is below the 50% tier
+
+    def test_a_busy_15m_window_surges(self):
+        c = SurgePricingConstraint.from_dict({
+            "type": "surge_pricing",
+            "max_capacity": 100,
+            "window": "15m",
+            "tiers": [{"capacity_pct": 0.5, "multiplier": 2.0}],
+        })
+        result = c.evaluate(_ctx(demand=60, window=900))
+        assert result.price_modifier is not None
+        assert result.price_modifier.surge_multiplier == 2.0
+        assert result.metadata["demand"] == 60
 
 
 class TestPriceModifierSurge:

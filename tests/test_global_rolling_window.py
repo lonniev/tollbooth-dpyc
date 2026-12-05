@@ -143,3 +143,43 @@ async def test_counts_are_kept_a_day_at_least():
 async def test_nothing_is_pruned_without_an_active_model():
     pruned, _, _ = await _prune(None)
     assert pruned == []
+
+
+
+def _surge(window="1h"):
+    return PipelineStep(
+        id="s1", type="surge_pricing",
+        params={
+            "max_capacity": 10,
+            "window": window,
+            "tiers": [{"capacity_pct": 0.5, "multiplier": 2.0}],
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_surge_counts_calls_in_its_rolling_window():
+    demand = _Demand(calls=6)
+    before = datetime.now(UTC)
+    cost, _, denial = await _evaluate(_runtime([_surge("15m")], demand))
+    after = datetime.now(UTC)
+    assert (cost, denial) == (100, None)  # 50 * 2, 6 of 10 capacity
+    [(tool, first, last)] = demand.spans
+    assert tool == TOOL
+    assert _demand_key(before - timedelta(minutes=15)) <= first <= _demand_key(after - timedelta(minutes=15))
+    assert _demand_key(before) <= last <= _demand_key(after)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_surge_count_refuses_without_charging():
+    _, consumed, denial = await _evaluate(_runtime([_surge()], _Demand(readable=False)))
+    assert denial["error_code"] == "vault_unavailable"
+    assert consumed == []
+
+
+@pytest.mark.asyncio
+async def test_pruning_keeps_rows_for_the_longest_surge_window():
+    pruned, before, after = await _prune([[_limit("PT1H")], [_surge("3d")]])
+    keep = timedelta(days=3)
+    assert len(pruned) == 1
+    assert _demand_key(before - keep) <= pruned[0] <= _demand_key(after - keep)

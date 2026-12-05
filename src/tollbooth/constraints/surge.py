@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from tollbooth.constraints.base import (
@@ -13,6 +15,35 @@ from tollbooth.constraints.base import (
     PriceModifier,
     ToolConstraint,
 )
+
+_SHORT_WINDOW_RE = re.compile(r"^(\d+)([mhd])$", re.IGNORECASE)
+
+
+def parse_short_window(window: str) -> timedelta:
+    """Parse a short window like ``15m``, ``1h`` or ``24h`` into a timedelta.
+
+    Accepts the m/h/d units the schema and Pricing Studio show. A bad
+    format raises :class:`~tollbooth.constraints.config.ConfigError`.
+    """
+    from tollbooth.constraints.config import ConfigError
+
+    m = _SHORT_WINDOW_RE.match(window)
+    if not m:
+        raise ConfigError(
+            f"Invalid surge window {window!r}: use a short duration like "
+            f"'15m', '1h' or '24h'"
+        )
+    n = int(m.group(1))
+    if n < 1:
+        raise ConfigError(
+            f"Invalid surge window {window!r}: duration must be at least 1"
+        )
+    unit = m.group(2).lower()
+    if unit == "m":
+        return timedelta(minutes=n)
+    if unit == "h":
+        return timedelta(hours=n)
+    return timedelta(days=n)
 
 
 @dataclass(frozen=True)
@@ -26,9 +57,10 @@ class _Tier:
 class SurgePricingConstraint(ToolConstraint):
     """Demand-elastic pricing derived from global demand counters.
 
-    Never denies — only reprices.  Reads ``env.global_demand`` to determine
-    current utilization as a fraction of ``max_capacity``, then walks the
-    tier list to find the applicable surge multiplier.
+    Never denies — only reprices.  Reads every patron's calls of the tool
+    in the last ``window`` (a short duration such as ``15m``, ``1h`` or
+    ``24h``; default ``1h``) as a fraction of ``max_capacity``, then walks
+    the tier list to find the applicable surge multiplier.
 
     Config example::
 
@@ -42,10 +74,6 @@ class SurgePricingConstraint(ToolConstraint):
                 {"capacity_pct": 0.95, "multiplier": 2.0}
             ]
         }
-
-    ``window`` is advisory metadata — the operator's server code is
-    responsible for passing the correct demand count for the matching
-    time window via ``EnvironmentSnapshot.global_demand``.
     """
 
     def __init__(
@@ -62,9 +90,15 @@ class SurgePricingConstraint(ToolConstraint):
         self.max_capacity = max_capacity
         self.tiers = sorted(tiers, key=lambda t: t.capacity_pct)
         self.window = window
+        self._delta = parse_short_window(window)
+
+    @property
+    def global_window(self) -> timedelta:
+        """The rolling window whose all-patron calls this step prices by."""
+        return self._delta
 
     def evaluate(self, context: ConstraintContext) -> ConstraintResult:
-        demand = context.env.demand_for(context.env.tool_name)
+        demand = context.env.global_calls_within(self._delta)
         utilization = demand / self.max_capacity
 
         # Walk tiers — last tier whose threshold is met wins
@@ -138,6 +172,16 @@ class SurgePricingConstraint(ToolConstraint):
             params=[
                 ParamSchema(name="max_capacity", type="int", description="Maximum invocations per window (capacity baseline)."),
                 ParamSchema(name="tiers", type="tiers", description="List of {capacity_pct: float (0-1], multiplier: float} tier objects."),
-                ParamSchema(name="window", type="string", required=False, default="1h", description="Advisory time window label (e.g. '1h', '24h')."),
+                ParamSchema(
+                    name="window",
+                    type="string",
+                    required=False,
+                    default="1h",
+                    description=(
+                        "Rolling window of every patron's calls of the tool, "
+                        "as a short duration: 15m, 1h, 24h (units m, h or d). "
+                        "Default 1h. A bad format is rejected."
+                    ),
+                ),
             ],
         )

@@ -3648,7 +3648,8 @@ class OperatorRuntime:
     def _fire_and_forget_prune_demand(self) -> None:
         """Drop per-minute demand counts no window still reads, rate-limited like the OTS check.
 
-        Kept for the longest global rolling window in the active model, and at
+        Kept for the longest global rolling window in the active model
+        (``periodic_refresh`` with global scope, and ``surge_pricing``), and at
         least :data:`_DEMAND_RETENTION_FLOOR`. Without an active model nothing
         is dropped: what its windows need is unknown.
         """
