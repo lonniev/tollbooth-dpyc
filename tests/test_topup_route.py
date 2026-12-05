@@ -162,9 +162,9 @@ async def test_a_paid_retry_credits_exactly_once(h):
     again = await h.get(r["topup_url"], proof)
 
     assert first.status_code == 200
-    assert first.json()["credits_granted"] == 1200 and first.json()["balance_api_sats"] == 1200
+    assert first.json()["credits_granted"] == 1200 and first.json()["status"] == "credited"
     assert again.status_code == 200
-    assert again.json()["credits_granted"] == 0 and again.json()["balance_api_sats"] == 1200
+    assert again.json()["credits_granted"] == 0 and again.json()["status"] == "already_credited"
     assert await h.balance() == 1200
     h.dm.assert_called_once()  # the same thank-you check_payment sends, once
 

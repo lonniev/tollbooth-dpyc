@@ -55,6 +55,15 @@ async def _fetch_bolt11(btcpay: BTCPayClient, invoice_id: str) -> str | None:
         return None
 
 
+def invoice_amount_error(amount_sats: int) -> str | None:
+    """Why *amount_sats* cannot be invoiced, or ``None`` when it can."""
+    if amount_sats <= 0:
+        return "amount_sats must be positive."
+    if amount_sats > MAX_INVOICE_SATS:
+        return f"amount_sats exceeds maximum of {MAX_INVOICE_SATS:,} sats (0.01 BTC) per invoice."
+    return None
+
+
 async def _create_purchase_invoice(
     btcpay: BTCPayClient,
     cache: LedgerCache,
@@ -69,14 +78,8 @@ async def _create_purchase_invoice(
     Both certified (operator) and direct (Authority) purchases funnel here.
     1 sat = 1 api_sat (no multiplier).
     """
-    if amount_sats <= 0:
-        return {"success": False, "error": "amount_sats must be positive."}
-
-    if amount_sats > MAX_INVOICE_SATS:
-        return {
-            "success": False,
-            "error": f"amount_sats exceeds maximum of {MAX_INVOICE_SATS:,} sats (0.01 BTC) per invoice.",
-        }
+    if (refusal := invoice_amount_error(amount_sats)) is not None:
+        return {"success": False, "error": refusal}
 
     invoice_metadata: dict[str, Any] = {
         "user_id": user_id,
