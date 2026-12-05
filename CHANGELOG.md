@@ -5,6 +5,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.136.0] — 2026-12-05
+
+### Changed
+
+- `request_topup_url` no longer asks for proof of npub ownership. Anyone can
+  get a payable top-up URL for any npub, as anyone can ask a Lightning
+  address for an invoice: the credits land only on the npub the URL names.
+  `check_balance`, `account_statement`, `check_payment` and
+  `purchase_credits` still need that proof, as does every other patron tool,
+  and peer grants still work on those four. There is no rate limit on the
+  new path. In certified mode each URL is a `certify_credits` call at the
+  Authority, whose fee is spent whether or not the invoice is paid, so an
+  Operator can now be made to spend it.
+
+### Security
+
+- The `GET /topup` reply to a paid retry is now `status` (`credited` or
+  `already_credited`), `invoice_id`, `credits_granted` and `message`. It no
+  longer carries `balance_api_sats`. A 503 or 410 from the route, and a failure
+  of `request_topup_url`, give an error code and a fixed sentence instead of
+  the error text of BTCPay, the vault or the Authority, which now goes to the
+  log. A client that reads `balance_api_sats` from the route should call
+  `check_balance`.
+
 ## [0.135.0] — 2026-12-04
 
 ### Removed
