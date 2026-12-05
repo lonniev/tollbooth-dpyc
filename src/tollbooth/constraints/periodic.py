@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, timedelta
 from typing import Any
 
 from tollbooth.constraints.base import (
@@ -73,13 +73,9 @@ class PeriodicRefreshConstraint(ToolConstraint):
     window_duration:
         ISO-8601 duration string, e.g. ``"PT5H"`` for 5 hours.
     scope:
-        ``"global"`` — window count is shared across all patrons.
-        ``"per_patron"`` — each patron gets their own window counter.
-    current_window_count:
-        Number of invocations already consumed in the current window.
-    window_start:
-        ISO-8601 datetime of current window start.  If omitted the
-        constraint treats *current_window_count* as authoritative.
+        ``"global"`` — every patron's calls of the tool in the last
+        *window_duration* count against one shared limit.
+        ``"per_patron"`` — each patron's own calls count against their limit.
     """
 
     def __init__(
@@ -87,42 +83,26 @@ class PeriodicRefreshConstraint(ToolConstraint):
         max_per_window: int,
         window_duration: str,
         scope: str = "global",
-        current_window_count: int = 0,
-        window_start: str | None = None,
     ) -> None:
         self.max_per_window = max_per_window
         self.window_duration = window_duration
         self.scope = scope
-        self.current_window_count = current_window_count
-        self.window_start = window_start
         self._delta = parse_iso_duration(window_duration)
+
+    @property
+    def global_window(self) -> timedelta | None:
+        """The rolling window whose all-patron calls this step counts, if it is global."""
+        return None if self.scope == "per_patron" else self._delta
 
     def evaluate(self, context: ConstraintContext) -> ConstraintResult:
         now = context.env.utc_now
-
-        # Scope-aware count: per_patron uses the patron's own calls inside
-        # this window, global uses the shared counter.
-        base_count = (
+        # Every call counted now has left the window by then: the latest a slot opens.
+        window_end = now + self._delta
+        count = (
             context.env.calls_since(now - self._delta)
-            if self.scope == "per_patron"
-            else self.current_window_count
+            if self.global_window is None
+            else context.env.global_calls_within(self._delta)
         )
-
-        # Determine effective window start / count
-        if self.window_start is not None:
-            ws = datetime.fromisoformat(self.window_start)
-            if ws.tzinfo is None:
-                ws = ws.replace(tzinfo=UTC)
-            window_end = ws + self._delta
-            if now >= window_end:
-                # Window expired — new window, count resets
-                count = 0
-            else:
-                count = base_count
-        else:
-            ws = now  # synthetic "current" window
-            window_end = ws + self._delta
-            count = base_count
 
         remaining = max(0, self.max_per_window - count)
 
@@ -150,16 +130,12 @@ class PeriodicRefreshConstraint(ToolConstraint):
         )
 
     def to_dict(self) -> dict[str, Any]:
-        d: dict[str, Any] = {
+        return {
             "type": "periodic_refresh",
             "max_per_window": self.max_per_window,
             "window_duration": self.window_duration,
             "scope": self.scope,
-            "current_window_count": self.current_window_count,
         }
-        if self.window_start is not None:
-            d["window_start"] = self.window_start
-        return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PeriodicRefreshConstraint:
@@ -167,8 +143,6 @@ class PeriodicRefreshConstraint(ToolConstraint):
             max_per_window=int(data["max_per_window"]),
             window_duration=str(data["window_duration"]),
             scope=str(data.get("scope", "global")),
-            current_window_count=int(data.get("current_window_count", 0)),
-            window_start=data.get("window_start"),
         )
 
     @classmethod
@@ -181,7 +155,5 @@ class PeriodicRefreshConstraint(ToolConstraint):
                 ParamSchema(name="max_per_window", type="int", description="Max invocations allowed per window."),
                 ParamSchema(name="window_duration", type="string", description="ISO-8601 duration (e.g. PT5H for 5 hours)."),
                 ParamSchema(name="scope", type="string", required=False, default="global", description="'global' or 'per_patron'."),
-                ParamSchema(name="current_window_count", type="int", required=False, default=0, description="Invocations already consumed in current window."),
-                ParamSchema(name="window_start", type="string", required=False, description="ISO-8601 datetime of current window start."),
             ],
         )

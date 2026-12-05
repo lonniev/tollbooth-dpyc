@@ -215,6 +215,13 @@ class PricingResolver:
             return []
         return self._cached_model.chain_for(tool_id)
 
+    async def chains(self) -> list[list[PipelineStep]] | None:
+        """Every tool's constraint chain in the active model; ``None`` without one."""
+        await self._ensure_fresh()
+        if self._cached_model is None:
+            return None
+        return [tp.chain for tp in self._cached_model.tools]
+
     def refresh(self) -> None:
         """Force cache reset — call after Pricing Studio activates a model."""
         self._cache_ts = -self._cache_ttl - 1.0

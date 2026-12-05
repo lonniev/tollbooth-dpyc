@@ -418,6 +418,31 @@ class TestHappyHourConstraint:
         assert result.metadata["happy_hour_active"] is False
 
 
+class TestHappyHourMaxDiscount:
+    def _price(self, base, **kw):
+        c = HappyHourConstraint(in_effect="11:00", until="14:00", **kw)
+        return c.evaluate(_ctx()).price_modifier.apply_to(base)  # 12:00 UTC
+
+    def test_caps_the_percent_discount(self):
+        assert self._price(100, percent_off=50.0, max_discount=10) == 90
+
+    def test_a_discount_under_the_cap_is_whole(self):
+        assert self._price(10, percent_off=50.0, max_discount=10) == 5
+
+    def test_zero_means_no_cap(self):
+        assert self._price(100, percent_off=50.0) == 50
+
+    def test_is_not_a_flat_discount_of_its_own(self):
+        assert self._price(100, max_discount=10) == 100
+
+    def test_a_free_happy_hour_stays_fully_free(self):
+        assert self._price(100, free=True, max_discount=10) == 0
+
+    def test_describe_says_the_cap(self):
+        c = HappyHourConstraint(in_effect="11:00", until="14:00", percent_off=50.0, max_discount=10)
+        assert c.describe() == "Happy hour 11:00-14:00 UTC: 50.0% off (at most 10 sats)"
+
+
 class TestHappyHourSerialization:
     def test_to_dict(self):
         c = HappyHourConstraint(

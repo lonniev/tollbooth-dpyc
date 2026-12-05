@@ -222,6 +222,19 @@ class TestGetChain:
         assert chain == []
 
 
+class TestChains:
+    @pytest.mark.asyncio
+    async def test_every_tools_chain_in_the_active_model(self) -> None:
+        resolver = PricingResolver(store=_MockStore(model=_active_model()), operator="npub1op")
+        chains = await resolver.chains()
+        assert [[step.type for step in chain] for chain in chains] == [["free_trial"], []]
+
+    @pytest.mark.asyncio
+    async def test_none_without_an_active_model(self) -> None:
+        resolver = PricingResolver(store=_MockStore(model=None), operator="npub1op")
+        assert await resolver.chains() is None
+
+
 # ---------------------------------------------------------------------------
 # get_tool_pricing
 # ---------------------------------------------------------------------------

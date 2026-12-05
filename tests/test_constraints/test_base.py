@@ -174,6 +174,16 @@ class TestPriceModifier:
         assert restored.discount_percent == pm.discount_percent
         assert restored.bonus_multiplier == pm.bonus_multiplier
 
+    def test_max_discount_caps_the_percent_discount_only(self):
+        pm = PriceModifier(discount_percent=50.0, max_discount_sats=100, discount_sats=50)
+        # 1000 -> 50% would be 500 off, capped at 100 -> 900 -> minus 50 flat = 850
+        assert pm.apply_to(1000) == 850
+
+    def test_max_discount_round_trip(self):
+        pm = PriceModifier(discount_percent=50.0, max_discount_sats=100)
+        assert pm.to_dict() == {"discount_percent": 50.0, "max_discount_sats": 100}
+        assert PriceModifier.from_dict(pm.to_dict()) == pm
+
     def test_apply_bonus_multiplier(self):
         # 1.25x bonus means 25% more value per sat → effective cost drops
         pm = PriceModifier(bonus_multiplier=1.25)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -209,3 +210,8 @@ class CouponRedemptionMap:
 
     def __bool__(self) -> bool:
         return bool(self.entries)
+
+    def without(self, coupon_ids: Iterable[str]) -> CouponRedemptionMap:
+        """This map less *coupon_ids*: a walk then prices those coupons as not redeemed."""
+        dropped = frozenset(coupon_ids)
+        return CouponRedemptionMap(entries=tuple(e for e in self.entries if e[0] not in dropped))

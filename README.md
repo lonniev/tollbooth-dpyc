@@ -436,7 +436,7 @@ OperatorRuntime(
     operator_settings={},         # Arbitrary operator config dict
 
     # Constraints
-    constraint_gate=None,         # Legacy — use pricing model pipeline instead
+    constraint_gate=None,         # Legacy — use the pricing model's per-tool chains instead
 
     # OpenTimestamps
     ots_enabled=True,
@@ -499,25 +499,27 @@ ToolIdentity(
 
 The `ToolPricing` engine computes the final cost: `fixed + ceil(percentage * param_value)`, clamped to `[min, max]`.
 
-### Constraint Pipeline
+### Constraint Chains
 
-Operators configure constraints in the pricing model's `pipeline` array. Each step runs on every paid tool call via `debit_or_deny`. The effective cost (after discounts, free trials, surge) is what the patron pays.
+Each tool in the pricing model owns its own ordered constraint **chain** (`tools[].chain`). On every paid call `debit_or_deny` walks the tool's chain in order, starting from the tool's price: a step may deny the call (no charge) or change the running price, and the next step sees the result. The price at the end is what the patron pays; a negative price is credited to them. `check_price` walks the same chain without charging.
 
 | Constraint | Purpose |
 |-----------|---------|
-| `free_trial` | First N invocations free per patron |
-| `happy_hour` | Time-windowed free/discount with recurrence |
-| `surge_pricing` | Demand-elastic pricing via global counters |
-| `temporal_window` | Time-of-day / day-of-week access windows |
-| `finite_supply` | Total call quotas (per patron or global) |
-| `periodic_refresh` | Rate limiting with ISO-8601 refresh windows |
-| `coupon` | Code-based discounts with expiration — bound by the coupon itself (`mint_coupon` / `update_coupon` `tool_ids`), never authored into a chain |
-| `loyalty_discount` | Spend-based tiered discounts |
-| `bulk_bonus` | Volume bonuses on credit purchases |
+| `free_trial` | The patron's first N calls of the tool are free |
+| `happy_hour` | Free or `percent_off` during a recurring time window; `max_discount` caps the discount in api-sats (0 = no cap) |
+| `surge_pricing` | Multiplies the price by tier as calls of the tool by every patron in a rolling `window` (short form: `15m`, `1h`, `24h`; default `1h`) approach `max_capacity` |
+| `temporal_window` | Allows calls only within a time-of-day / day-of-week window |
+| `finite_supply` | Caps lifetime calls of the tool, per patron or across all patrons |
+| `periodic_refresh` | Caps calls of the tool in a rolling ISO-8601 window (`window_duration`), per patron or across all patrons |
+| `coupon` | A redeemed coupon's percent discount. Bound by the coupon itself (`mint_coupon` / `update_coupon` `tool_ids`) and appended to the chain at call time, never authored into it. A coupon use is spent only when the coupon lowered the call's price |
+| `loyalty_discount` | A percent discount once the patron has spent a threshold of api-sats |
+| `bulk_bonus` | Tiered bonus multiplier that lowers the price by the patron's total spend |
 | `patron_proof` | Require each request to be signed with the patron's own nsec (a holder connection does not satisfy it) — for high-value tools |
-| `json_expression` | Custom boolean logic rules |
+| `json_expression` | Custom boolean rule over the call's context that denies or changes the price |
 
-**Scoping:** Each pipeline step can target specific tools (`tool_ids`) and/or specific patrons (`patron_npubs`, max 10). Unscoped steps apply to all tools and patrons.
+**Scoping:** A step applies to its own tool only, since the chain belongs to that tool. A step's `patron_npubs` (max 10) limits it to those patrons; a step without it applies to every patron.
+
+**Counts:** Per-patron steps count the patron's own calls from their ledger. Global steps (`periodic_refresh` with global scope, and `surge_pricing`) count every patron's calls from per-minute demand counters, kept at least a day and as long as the longest of those windows in the active model. When a count a step needs can't be read, the call is refused without charging.
 
 ### TrancheLifetime
 

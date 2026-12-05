@@ -15,14 +15,16 @@ from tollbooth.constraints.periodic import (
     parse_iso_duration,
 )
 
+NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
-def _ctx(utc_now=None):
-    if utc_now is None:
-        utc_now = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+
+def _ctx(window_calls=(), daily_calls=()):
     return ConstraintContext(
         ledger=LedgerSnapshot(),
         patron=PatronIdentity(),
-        env=EnvironmentSnapshot(utc_now=utc_now),
+        env=EnvironmentSnapshot(
+            utc_now=NOW, window_calls=tuple(window_calls), daily_calls=tuple(daily_calls),
+        ),
     )
 
 
@@ -88,105 +90,54 @@ class TestParseIsoDuration:
 
 
 class TestPeriodicRefresh:
-    def test_within_window_budget(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=10,
-            window_duration="PT1H",
-            current_window_count=5,
-            window_start="2026-03-01T11:30:00Z",
-        )
-        result = c.evaluate(_ctx())
+    def test_global_counts_every_patrons_calls_in_its_window(self):
+        c = PeriodicRefreshConstraint(max_per_window=10, window_duration="PT1H")
+        result = c.evaluate(_ctx(window_calls=[(3600, 4)]))
         assert result.allowed is True
-        assert result.metadata["remaining_in_window"] == 5
+        assert result.metadata["remaining_in_window"] == 6
 
-    def test_window_exhausted(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=10,
-            window_duration="PT1H",
-            current_window_count=10,
-            window_start="2026-03-01T11:30:00Z",
-        )
-        result = c.evaluate(_ctx())
+    def test_global_window_full_denies_until_its_calls_have_left_it(self):
+        c = PeriodicRefreshConstraint(max_per_window=5, window_duration="PT2H")
+        result = c.evaluate(_ctx(window_calls=[(7200, 5)]))
         assert result.allowed is False
         assert result.reason == "rate_limited"
-        assert result.retry_after is not None
+        assert result.retry_after == NOW + timedelta(hours=2)
 
-    def test_window_expired_resets_count(self):
-        # Window started 2 hours ago, duration is 1 hour -> window expired
-        c = PeriodicRefreshConstraint(
-            max_per_window=3,
-            window_duration="PT1H",
-            current_window_count=3,
-            window_start="2026-03-01T10:00:00Z",
-        )
-        result = c.evaluate(_ctx())  # 12:00 UTC
-        assert result.allowed is True
+    def test_global_reads_the_count_for_its_own_window_only(self):
+        c = PeriodicRefreshConstraint(max_per_window=5, window_duration="PT1H")
+        result = c.evaluate(_ctx(window_calls=[(86400, 50), (3600, 1)]))
+        assert result.metadata["remaining_in_window"] == 4
+
+    def test_per_patron_ignores_the_global_count(self):
+        c = PeriodicRefreshConstraint(max_per_window=5, window_duration="PT1H", scope="per_patron")
+        result = c.evaluate(_ctx(window_calls=[(3600, 50)], daily_calls=[("2026-03-01", 2)]))
         assert result.metadata["remaining_in_window"] == 3
 
-    def test_retry_after_points_to_window_end(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=5,
-            window_duration="PT2H",
-            current_window_count=5,
-            window_start="2026-03-01T11:00:00Z",
-        )
-        result = c.evaluate(_ctx())  # 12:00 UTC
-        assert result.retry_after is not None
-        # Window end = 11:00 + 2H = 13:00 UTC
-        expected = datetime(2026, 3, 1, 13, 0, tzinfo=UTC)
-        assert result.retry_after == expected
-
-    def test_no_window_start(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=5,
-            window_duration="PT1H",
-            current_window_count=3,
-        )
-        result = c.evaluate(_ctx())
-        assert result.allowed is True
-        assert result.metadata["remaining_in_window"] == 2
-
-    def test_no_window_start_exhausted(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=5,
-            window_duration="PT1H",
-            current_window_count=5,
-        )
-        result = c.evaluate(_ctx())
-        assert result.allowed is False
+    def test_global_window_is_reported_only_for_global_scope(self):
+        assert PeriodicRefreshConstraint(1, "PT5H").global_window == timedelta(hours=5)
+        assert PeriodicRefreshConstraint(1, "PT5H", scope="per_patron").global_window is None
 
 
 class TestPeriodicSerialization:
-    def test_to_dict(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=10,
-            window_duration="PT5H",
-            current_window_count=3,
-            window_start="2026-03-01T10:00:00Z",
-        )
-        d = c.to_dict()
-        assert d["type"] == "periodic_refresh"
-        assert d["max_per_window"] == 10
-        assert d["window_duration"] == "PT5H"
-        assert d["window_start"] == "2026-03-01T10:00:00Z"
-
-    def test_to_dict_no_window_start(self):
-        c = PeriodicRefreshConstraint(max_per_window=5, window_duration="PT1H")
-        d = c.to_dict()
-        assert "window_start" not in d
-
     def test_round_trip(self):
-        c = PeriodicRefreshConstraint(
-            max_per_window=20,
-            window_duration="P1D",
-            current_window_count=7,
-            window_start="2026-03-01T00:00:00Z",
-        )
+        c = PeriodicRefreshConstraint(max_per_window=20, window_duration="P1D", scope="per_patron")
+        assert c.to_dict() == {
+            "type": "periodic_refresh",
+            "max_per_window": 20,
+            "window_duration": "P1D",
+            "scope": "per_patron",
+        }
         restored = PeriodicRefreshConstraint.from_dict(c.to_dict())
-        assert restored.max_per_window == 20
-        assert restored.window_duration == "P1D"
-        assert restored.current_window_count == 7
-        assert restored.window_start == "2026-03-01T00:00:00Z"
+        assert (restored.max_per_window, restored.window_duration, restored.scope) == (
+            20, "P1D", "per_patron",
+        )
+
+    def test_a_stored_step_with_the_old_window_counter_params_still_loads(self):
+        restored = PeriodicRefreshConstraint.from_dict({
+            "max_per_window": 3, "window_duration": "PT1H",
+            "current_window_count": 3, "window_start": "2026-03-01T10:00:00Z",
+        })
+        assert restored.evaluate(_ctx()).allowed is True
 
     def test_describe(self):
         c = PeriodicRefreshConstraint(max_per_window=10, window_duration="PT5H")
