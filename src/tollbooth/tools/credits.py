@@ -1032,6 +1032,137 @@ async def btcpay_status_tool(
     return result
 
 
+async def buy_credits(
+    rt: OperatorRuntime, npub: str, amount_sats: int, *, slug: str, service_name: str,
+) -> dict[str, Any]:
+    """Invoice *npub* for *amount_sats* the way ``purchase_credits`` does.
+
+    The single purchase path behind every way of buying credits (the
+    ``purchase_credits`` tool, the L402 top-up route): certify up to the parent
+    Authority unless this actor buys direct, then create and record the BTCPay
+    invoice. *npub* is already resolved and its caller already proven.
+    """
+    if await rt._effective_purchase_mode() == "direct":
+        # Trust-root mode: no upstream certificate needed.
+        try:
+            cashier = await rt.ensure_cashier()
+            cache = await rt.ledger_cache()
+            return await direct_purchase_tool(
+                cashier, cache, npub, amount_sats,
+            )
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
+
+    # Certified mode: obtain Authority certificate first.
+    from tollbooth.authority_client import AuthorityCertifyError
+    from tollbooth.constants import ErrorCode
+    auth_info: dict[str, Any] = {}
+    try:
+        certifier, auth_info = await rt._certifier()
+        cert_result = await certifier.certify_credits(amount_sats)
+        certificate = cert_result.get("certificate", "")
+    except AuthorityCertifyError as e:
+        # An Authority that is itself out of certification credits is the
+        # Operator's supply problem, not the patron's. Surface a kind
+        # "be patient" situation and dun the Authority out of band rather
+        # than leaking the raw "Insufficient balance: 0 sats ..." string.
+        # Prefer the Authority's structured error_code; fall back to the
+        # message text for older Authorities that don't propagate it.
+        authority_broke = (
+            getattr(e, "error_code", "") == ErrorCode.INSUFFICIENT_BALANCE
+            or "insufficient balance" in str(e).lower()
+        )
+        if authority_broke:
+            authority_name = auth_info.get("name") or "this service's Authority"
+            authority_npub = auth_info.get("npub", "")
+            try:
+                _dun_self_low_cert_balance(
+                    await rt.courier(),
+                    rt.operator_npub(),
+                    authority_name,
+                    service_name or slug,
+                )
+            except Exception:
+                logger.debug(
+                    "could not dispatch self low-cert-balance DM",
+                    exc_info=True,
+                )
+            return {
+                "success": False,
+                "error_code": ErrorCode.AUTHORITY_INSUFFICIENT_BALANCE,
+                "error": (
+                    "This service cannot certify new credit purchases right "
+                    "now: its certification balance at its Authority "
+                    f"({authority_name}) is exhausted. The operator has been "
+                    "notified to refill it. Please try again soon."
+                ),
+                "next_steps": [
+                    ("Wait a few minutes, then retry purchase_credits — the "
+                    "operator needs to refill its certification balance at "
+                    "the Authority."),
+                ],
+                "authority_npub": authority_npub,
+            }
+        return {"success": False, "error": f"Authority certification failed: {e}"}
+    except Exception as e:  # noqa: BLE001
+        return {"success": False, "error": f"Authority certification failed: {e}"}
+
+    try:
+        cashier = await rt.ensure_cashier()
+        cache = await rt.ledger_cache()
+        ttl = (await rt.resolve_expiry()).seconds
+        return await purchase_credits_tool(
+            cashier, cache, npub, amount_sats, certificate,
+            authority_npub=auth_info.get("npub", ""),
+            tranche_lifetime_seconds=ttl,
+        )
+    except ValueError as e:
+        return {"success": False, "error": str(e)}
+
+
+async def settle_payment(
+    rt: OperatorRuntime, npub: str, invoice_id: str, *, slug: str, service_name: str,
+) -> dict[str, Any]:
+    """Credit *npub* for a settled *invoice_id* the way ``check_payment`` does.
+
+    The single settle path behind ``check_payment`` and the L402 top-up route:
+    idempotent via ``credited_invoices``, refuses an invoice made for anyone
+    else, and thanks the patron by DM on a first credit. *npub* is already
+    resolved.
+    """
+    try:
+        cashier = await rt.ensure_cashier()
+        cache = await rt.ledger_cache()
+    except (ValueError, RuntimeError) as e:
+        return {"success": False, "error": str(e)}
+    ttl = (await rt.resolve_expiry()).seconds
+    result = await check_payment_tool(
+        cashier, cache, npub, invoice_id,
+        tranche_lifetime_seconds=ttl,
+    )
+
+    # Send a thank-you DM on successful settlement
+    if result.get("status") == "Settled" and result.get("credits_granted", 0) > 0:
+        try:
+            courier = await rt.courier()
+            if courier is not None:
+                credited = result["credits_granted"]
+                courier._exchange.send_dm(
+                    npub,
+                    f"\u26a1 Thank you for your purchase!\n\n"
+                    f"Invoice {invoice_id} settled.\n"
+                    f"{credited:,} credits added to your balance.\n\n"
+                    f"— {service_name or slug}",
+                )
+        except Exception:
+            logger.debug(
+                "purchase-confirmation DM failed (courtesy, non-blocking)",
+                exc_info=True,
+            )
+
+    return result
+
+
 def register(
     mcp: Any, rt: OperatorRuntime, tool: Callable[[Callable[..., Any]], Any], *, slug: str, service_name: str,
 ) -> None:
@@ -1084,82 +1215,7 @@ def register(
         except ValueError as e:
             return {"success": False, "error": str(e)}
 
-        if await rt._effective_purchase_mode() == "direct":
-            # Trust-root mode: no upstream certificate needed.
-            try:
-                cashier = await rt.ensure_cashier()
-                cache = await rt.ledger_cache()
-                return await direct_purchase_tool(
-                    cashier, cache, npub, amount_sats,
-                )
-            except ValueError as e:
-                return {"success": False, "error": str(e)}
-
-        # Certified mode: obtain Authority certificate first.
-        from tollbooth.authority_client import AuthorityCertifyError
-        from tollbooth.constants import ErrorCode
-        auth_info: dict[str, Any] = {}
-        try:
-            certifier, auth_info = await rt._certifier()
-            cert_result = await certifier.certify_credits(amount_sats)
-            certificate = cert_result.get("certificate", "")
-        except AuthorityCertifyError as e:
-            # An Authority that is itself out of certification credits is the
-            # Operator's supply problem, not the patron's. Surface a kind
-            # "be patient" situation and dun the Authority out of band rather
-            # than leaking the raw "Insufficient balance: 0 sats ..." string.
-            # Prefer the Authority's structured error_code; fall back to the
-            # message text for older Authorities that don't propagate it.
-            authority_broke = (
-                getattr(e, "error_code", "") == ErrorCode.INSUFFICIENT_BALANCE
-                or "insufficient balance" in str(e).lower()
-            )
-            if authority_broke:
-                authority_name = auth_info.get("name") or "this service's Authority"
-                authority_npub = auth_info.get("npub", "")
-                try:
-                    _dun_self_low_cert_balance(
-                        await rt.courier(),
-                        rt.operator_npub(),
-                        authority_name,
-                        service_name or slug,
-                    )
-                except Exception:
-                    logger.debug(
-                        "could not dispatch self low-cert-balance DM",
-                        exc_info=True,
-                    )
-                return {
-                    "success": False,
-                    "error_code": ErrorCode.AUTHORITY_INSUFFICIENT_BALANCE,
-                    "error": (
-                        "This service cannot certify new credit purchases right "
-                        "now: its certification balance at its Authority "
-                        f"({authority_name}) is exhausted. The operator has been "
-                        "notified to refill it. Please try again soon."
-                    ),
-                    "next_steps": [
-                        ("Wait a few minutes, then retry purchase_credits — the "
-                        "operator needs to refill its certification balance at "
-                        "the Authority."),
-                    ],
-                    "authority_npub": authority_npub,
-                }
-            return {"success": False, "error": f"Authority certification failed: {e}"}
-        except Exception as e:  # noqa: BLE001
-            return {"success": False, "error": f"Authority certification failed: {e}"}
-
-        try:
-            cashier = await rt.ensure_cashier()
-            cache = await rt.ledger_cache()
-            ttl = (await rt.resolve_expiry()).seconds
-            return await purchase_credits_tool(
-                cashier, cache, npub, amount_sats, certificate,
-                authority_npub=auth_info.get("npub", ""),
-                tranche_lifetime_seconds=ttl,
-            )
-        except ValueError as e:
-            return {"success": False, "error": str(e)}
+        return await buy_credits(rt, npub, amount_sats, slug=slug, service_name=service_name)
 
     @tool
     async def check_payment(invoice_id: str, npub: str) -> dict[str, Any]:
@@ -1180,36 +1236,9 @@ def register(
             return err
         try:
             npub = resolve_npub(npub)
-            cashier = await rt.ensure_cashier()
-            cache = await rt.ledger_cache()
-        except (ValueError, RuntimeError) as e:
+        except ValueError as e:
             return {"success": False, "error": str(e)}
-        ttl = (await rt.resolve_expiry()).seconds
-        result = await check_payment_tool(
-            cashier, cache, npub, invoice_id,
-            tranche_lifetime_seconds=ttl,
-        )
-
-        # Send a thank-you DM on successful settlement
-        if result.get("status") == "Settled" and result.get("credits_granted", 0) > 0:
-            try:
-                courier = await rt.courier()
-                if courier is not None:
-                    credited = result["credits_granted"]
-                    courier._exchange.send_dm(
-                        npub,
-                        f"\u26a1 Thank you for your purchase!\n\n"
-                        f"Invoice {invoice_id} settled.\n"
-                        f"{credited:,} credits added to your balance.\n\n"
-                        f"— {service_name or slug}",
-                    )
-            except Exception:
-                logger.debug(
-                    "purchase-confirmation DM failed (courtesy, non-blocking)",
-                    exc_info=True,
-                )
-
-        return result
+        return await settle_payment(rt, npub, invoice_id, slug=slug, service_name=service_name)
 
     @tool
     async def restore_credits(invoice_id: str, patron_npub: str) -> dict[str, Any]:

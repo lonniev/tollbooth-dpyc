@@ -84,6 +84,10 @@ class ErrorCode:
     # be patient" situation while the Authority is dunned (out of band) to
     # top up. Distinct from INSUFFICIENT_BALANCE (the patron's own balance).
     AUTHORITY_INSUFFICIENT_BALANCE = "authority_insufficient_balance"
+    # request_topup_url could not name the URL a client would pay at: the
+    # registry's service_url for this operator is missing or unusable. Nothing
+    # was invoiced or certified.
+    TOPUP_URL_UNAVAILABLE = "topup_url_unavailable"
 
     # Generic execution
     TOOL_EXECUTION_FAILED = "tool_execution_failed"
