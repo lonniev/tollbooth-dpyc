@@ -5,6 +5,58 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.135.0] — 2026-12-04
+
+### Removed
+
+- `periodic_refresh` no longer has the `current_window_count` and
+  `window_start` params. They were never written by the runtime. A stored
+  step that still has them loads and ignores them.
+
+### Fixed
+
+- A coupon use is spent only when the coupon lowered the call's price: the
+  call would cost more walked without that coupon. A call that was already
+  free before the coupon, a later step that takes the discount back, a
+  discount that rounds to 0 sats, or a second coupon stacked on a 100% one
+  no longer uses up the patron's coupon. A coupon that lowers the price at
+  all is spent, as before.
+
+- A `periodic_refresh` step with `scope: "global"` (the default) limits by
+  every patron's calls of the tool in the last `window_duration`. Before, it
+  read a `current_window_count` param that nothing ever wrote, so the limit
+  never applied. The count is summed from the `tool_demand` counters, which
+  now keep one row per tool per UTC minute (`YYYY-MM-DDTHH:MM`) instead of
+  per hour. When the count can't be read, the call is refused
+  without charging, as for per-patron counts. Calls are counted after they
+  succeed, so concurrent calls can go a few over the limit. At deploy, the
+  current hour's old count reads as its first minute. No table change.
+- Per-minute demand rows are pruned once an hour per process. They are kept
+  for the longest global periodic or surge window in the active model, and at
+  least a day.
+  Without an active model nothing is pruned. Lifetime totals are never pruned.
+
+- `happy_hour.max_discount` caps the `percent_off` discount in api-sats, as
+  its schema and Pricing Studio say (0 = no cap). Before, it took that many
+  api-sats off on top of the percent discount, so "50% off, at most 10 sats"
+  priced a 100-sat call at 40 instead of 90. A happy hour with `max_discount`
+  and no `percent_off` no longer gives a flat discount. `PriceModifier` gains
+  `max_discount_sats` for the cap.
+
+- The README's pricing section describes per-tool constraint chains. It
+  described a model-wide `pipeline` and per-step `tool_ids` scoping, which
+  the pricing model no longer has.
+
+- `surge_pricing` now counts every patron's calls of the tool in a
+  rolling `window` (short form: `15m`, `1h`, `24h`; units m, h or d).
+  The default is still `1h`, so a model that omits `window` keeps a
+  one-hour count, now rolling rather than the current UTC hour. A bad
+  format is a `ConfigError` and the step is skipped. The count uses the
+  same per-minute `tool_demand` rows as a global `periodic_refresh`,
+  and pruning keeps rows for the longest surge window as well as the
+  longest global periodic window. When the count can't be read, the
+  call is refused without charging.
+
 ## [0.134.0] — 2026-12-04
 
 ### Added
