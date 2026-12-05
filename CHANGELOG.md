@@ -5,6 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.137.0] — 2026-12-05
+
+### Changed
+
+- A low-balance warning, an `insufficient_balance` error, and the MCP
+  instructions now name both usual ways an agent can top up a patron, as
+  equal options: `purchase_credits` then `check_payment`, or
+  `request_topup_url` (free, no npub proof) for an L402 URL that funds
+  the named npub. The warning keeps `purchase_command` and adds
+  `topup_tool` and `topup_command`. It does not mint a URL.
+
 ## [0.136.0] — 2026-12-05
 
 ### Changed
