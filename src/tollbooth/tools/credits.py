@@ -17,6 +17,7 @@ from tollbooth.ledger import UserLedger
 from tollbooth.ledger_cache import LedgerCache
 from tollbooth.runtime import _dun_self_low_cert_balance, resolve_npub
 from tollbooth.tool_identity import capability_uuid
+from tollbooth.topup_guidance import TOPUP_TOOL, topup_command
 from tollbooth.vault_backend import LedgerUnavailableError, LedgerWriteError
 
 if TYPE_CHECKING:
@@ -804,10 +805,14 @@ def compute_low_balance_warning(
     ledger: UserLedger,
     seed_balance_sats: int,
     low_balance_floor: int = LOW_BALANCE_FLOOR_API_SATS,
+    *,
+    npub: str = "",
 ) -> dict[str, Any] | None:
     """Compute a low-balance warning dict if balance is running low.
 
-    Returns None if balance is healthy (>= threshold).
+    Returns None if balance is healthy (>= threshold). *npub* is the patron
+    the warning is about, so ``topup_command`` can name them; the warning
+    never mints a URL.
     """
     # Find reference amount from last settled invoice
     settled = [r for r in ledger.invoices.values() if r.status == "Settled"]
@@ -833,15 +838,21 @@ def compute_low_balance_warning(
         suggested = 1000
     suggested = min(suggested, MAX_INVOICE_SATS)
 
+    named = npub or "<patron_npub>"
+    command = topup_command(named, suggested)
     return {
         "balance_api_sats": ledger.balance_api_sats,
         "threshold_api_sats": threshold,
         "suggested_top_up_sats": suggested,
         "purchase_command": f'Use purchase_credits with amount_sats={suggested}',
+        "topup_tool": TOPUP_TOOL,
+        "topup_command": command,
         "message": (
             f"Low balance: {ledger.balance_api_sats} api_sats remaining "
             f"(warning threshold: {threshold}). "
-            f"Consider topping up with purchase_credits."
+            f"Top up with purchase_credits(amount_sats={suggested}) and "
+            f"check_payment, or with {command} for an L402 URL that funds "
+            f"that npub."
         ),
     }
 

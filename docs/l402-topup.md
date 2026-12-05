@@ -111,6 +111,20 @@ charged) before the invoice refused it.
 
 **No rate limit** (a decision, not an omission). See "Mint spam" in section 7.
 
+### 3b. What an agent is told when the balance is low
+
+A paid tool that succeeds with a low remaining balance appends a
+`low_balance_warning` dict to the result (`inject_low_balance_warning`, called
+from `paid_tool`). A paid tool that cannot debit returns `INSUFFICIENT_BALANCE`
+with `next_steps`. The MCP instructions' troubleshooting bullet covers the same
+case. All three now name both usual Tollbooth ways to top up, as equal options:
+`purchase_credits` then `check_payment`, or `request_topup_url` (free, no npub
+proof) for an L402 URL that funds the named npub. The warning keeps
+`purchase_command` and adds `topup_tool` and `topup_command`. Nothing in the
+warning or the error mints a URL — each mint can cost the Operator an Authority
+fee (see 4b).
+
+
 ## 4. Reuse: no second payment system
 
 To make that true, two tool closures in `tools/credits.register` were lifted,

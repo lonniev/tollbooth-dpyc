@@ -212,7 +212,7 @@ Use `rt.runtime_name("check_balance")` whenever you need to refer to a standard 
 | `check_balance` | Free | Current credit balance, tranches, usage summary |
 | `purchase_credits` | Free | Create a Lightning invoice for credit purchase |
 | `check_payment` | Free | Poll invoice status; credit balance on settlement |
-| `request_topup_url` | Free | A payable HTTPS URL for HTTP 402 (L402) clients: `GET` it for a Lightning challenge, retry with the proof of payment to credit the balance. No npub proof needed to get one; the replies carry no balance. [Design](docs/l402-topup.md) |
+| `request_topup_url` | Free | A payable HTTPS URL for HTTP 402 (L402) clients: `GET` it for a Lightning challenge, retry with the proof of payment to credit the balance. No npub proof needed to get one; the replies carry no balance. A low-balance warning or insufficient-balance error also names this tool, alongside purchase_credits and check_payment. [Design](docs/l402-topup.md) |
 | `check_price` | Free | Preview the effective cost of a tool call (after constraints) |
 | `restore_credits` | Free (operator-only) | Credit a patron from a BTCPay-settled invoice that never reached the ledger |
 | `account_statement` | Free | 30-day purchase and usage history |
