@@ -142,7 +142,7 @@ async def test_open_channel_links_the_request_it_sent():
         "to": npub,
         "svc": "schwab-operator",
     }
-    # Answerable until the DM leaves the relays, well inside the nonce window.
+    # Answerable until the DM leaves the relays: the same hour as the nonce.
     assert before + DM_EXPIRES_IN <= exp <= after + DM_EXPIRES_IN
     assert url.startswith(DEFAULT_COURIER_WEB_URL + "/#")
     assert url in result["message"]
