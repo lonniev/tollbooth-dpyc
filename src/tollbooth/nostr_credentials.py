@@ -50,6 +50,7 @@ from tollbooth.credential_templates import (
 )
 from tollbooth.credential_vault_backend import CredentialVaultBackend
 from tollbooth.npub import npub_to_hex
+from tollbooth.relay_info import relay_refusal
 from tollbooth.relay_reports import note_relay_failure
 
 logger = logging.getLogger(__name__)
@@ -3011,7 +3012,18 @@ class NostrCredentialExchange:
         return serves, detail
 
     def _probe_dm_reads(self, relay_url: str) -> tuple[bool, str]:
-        """Uncached half of :meth:`_relay_serves_dm_reads` — one REQ, one verdict."""
+        """Uncached half of :meth:`_relay_serves_dm_reads` — one REQ, one verdict.
+
+        A relay that says (NIP-11) it keeps events only in memory is refused
+        first: it would answer this REQ and the publish, then lose the DM.
+        """
+        refusal = relay_refusal(
+            relay_url,
+            dm_kinds=(_KIND_ENCRYPTED_DM, _KIND_GIFT_WRAP),
+            min_retention_seconds=DM_EXPIRES_IN,
+        )
+        if refusal is not None:
+            return False, f"will not hold DMs: {refusal}"
         sub_id = f"rvz-{int(time.time() * 1000) % 10_000_000}"
         filt = {
             "kinds": [_KIND_ENCRYPTED_DM, _KIND_GIFT_WRAP],

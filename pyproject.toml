@@ -107,6 +107,7 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
     "records_operator_state: let a successful bootstrap write its operator state",
+    "reads_relay_info: let the rendezvous probe read a relay's NIP-11 document (HTTP is stubbed otherwise)",
     "real_dns_check: run the NIP-05 public-address check against a patched getaddrinfo of its own",
 ]
 # `flows/` is the Prefect flow source. It is deliberately NOT in the wheel
