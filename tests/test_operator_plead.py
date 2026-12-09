@@ -17,8 +17,8 @@ from pynostr.key import PrivateKey
 
 from tollbooth import runtime as rt_mod
 from tollbooth.nostr_credentials import (
-    DM_EXPIRES_IN,
     DM_EXPIRES_IN_MAX,
+    OTHER_DM_EXPIRES_IN,
     CourierValidationError,
     NostrCredentialExchange,
 )
@@ -39,13 +39,13 @@ def _expiry(message: str) -> int:
 # ── expires_in ───────────────────────────────────────────────────────
 
 
-def test_both_legs_keep_ten_minutes_unless_told_otherwise():
+def test_both_legs_of_a_dm_that_is_not_a_courier_request_keep_ten_minutes():
     ex = _exchange()
     to = PrivateKey().public_key.hex()
     now = int(time.time())
-    assert abs(_expiry(ex._build_nip04_dm(to, "hi")) - (now + DM_EXPIRES_IN)) <= 2
+    assert abs(_expiry(ex._build_nip04_dm(to, "hi")) - (now + OTHER_DM_EXPIRES_IN)) <= 2
     gift = ex._build_gift_wrap_with(ex._privkey_hex, ex._pubkey_hex, to, "hi")
-    assert abs(_expiry(gift) - (now + DM_EXPIRES_IN)) <= 2
+    assert abs(_expiry(gift) - (now + OTHER_DM_EXPIRES_IN)) <= 2
 
 
 def test_both_legs_carry_the_expiry_they_are_given():

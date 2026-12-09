@@ -301,9 +301,18 @@ _PUBLISH_ACK_TIMEOUT = 10
 # newly-broken relay can keep being pinned as a rendezvous.
 _DM_READ_PROBE_TTL = 600.0
 
-#: How long a DM stays on the relays (NIP-40) unless the sender says otherwise.
-#: Ten minutes: a courier exchange is read at once or never.
-DM_EXPIRES_IN = 600
+#: How long a courier request DM stays on the relays (NIP-40). The same hour as
+#: ``_DEFAULT_FRESHNESS``, the nonce's lifetime: a
+#: person has to notice the DM, match a code and answer it, and a DM that left
+#: the relays while its nonce was still valid made the request unanswerable
+#: and the courier link say "expired" after ten minutes.
+DM_EXPIRES_IN = _DEFAULT_FRESHNESS
+#: How long a DM that is not a courier exchange stays on the relays (NIP-40)
+#: unless the sender says otherwise: a success or NACK note, a confirmation, a
+#: dedup marker such as the low-balance reminder (which looks back ten minutes,
+#: see ``runtime._dun_self_low_cert_balance``). Courier exchanges pass
+#: ``expires_in=DM_EXPIRES_IN`` explicitly.
+OTHER_DM_EXPIRES_IN = 600
 #: The longest a sender may keep a DM on the relays.
 DM_EXPIRES_IN_MAX = 30 * 86400
 
@@ -694,7 +703,7 @@ class NostrCredentialExchange:
         target_relay: str | None = None,
         extra_tags: list[list[str]] | None = None,
         rumor_tags: list[list[str]] | None = None,
-        expires_in: int = DM_EXPIRES_IN,
+        expires_in: int = OTHER_DM_EXPIRES_IN,
     ) -> bool:
         """Send a DM via both NIP-17 gift wrap and NIP-04 legacy.
 
@@ -725,8 +734,10 @@ class NostrCredentialExchange:
                 They are encrypted with the message. The NIP-04 leg cannot
                 carry them.
             expires_in: Seconds both legs stay on the relays (NIP-40), 60 to
-                ``DM_EXPIRES_IN_MAX``. Ten minutes by default; a message a
-                human may not read at once (an operator's plea) asks for longer.
+                ``DM_EXPIRES_IN_MAX``. Ten minutes by default
+                (``OTHER_DM_EXPIRES_IN``); a courier request passes
+                ``DM_EXPIRES_IN`` (an hour), and a message a human may not read
+                at once (an operator's plea) asks for longer.
         """
         if (
             isinstance(expires_in, bool) or not isinstance(expires_in, int)
@@ -762,6 +773,7 @@ class NostrCredentialExchange:
         *,
         target_relay: str | None = None,
         rumor_tags: list[list[str]] | None = None,
+        expires_in: int = OTHER_DM_EXPIRES_IN,
     ) -> bool:
         """Send a DM using an explicit sender key instead of the operator key.
 
@@ -794,7 +806,7 @@ class NostrCredentialExchange:
         return self._send_dual(
             sender_key.hex(), sender_key.public_key.hex(), recipient_npub,
             recipient_hex, message_text, target_relay=target_relay,
-            rumor_tags=rumor_tags,
+            rumor_tags=rumor_tags, expires_in=expires_in,
         )
 
     # A relay that drops one gift wrap usually takes the next: a rebuilt wrap
@@ -823,7 +835,7 @@ class NostrCredentialExchange:
         target_relay: str | None = None,
         rumor_tags: list[list[str]] | None = None,
         extra_tags: list[list[str]] | None = None,
-        expires_in: int = DM_EXPIRES_IN,
+        expires_in: int = OTHER_DM_EXPIRES_IN,
     ) -> bool:
         """Send the NIP-17 gift wrap, then the NIP-04 copy.
 
@@ -905,7 +917,7 @@ class NostrCredentialExchange:
         message_text: str,
         rumor_tags: list[list[str]] | None = None,
         *,
-        expires_in: int = DM_EXPIRES_IN,
+        expires_in: int = OTHER_DM_EXPIRES_IN,
     ) -> str:
         """Build a NIP-17 gift-wrapped DM with explicit sender keys.
 
@@ -983,7 +995,7 @@ class NostrCredentialExchange:
         message_text: str,
         *,
         extra_tags: list[list[str]] | None = None,
-        expires_in: int = DM_EXPIRES_IN,
+        expires_in: int = OTHER_DM_EXPIRES_IN,
     ) -> str:
         """Build a NIP-04 kind 4 encrypted DM with explicit sender keys.
 
@@ -1498,12 +1510,14 @@ class NostrCredentialExchange:
                             agent_key, recipient_npub, welcome_text,
                             target_relay=candidate_relay,
                             rumor_tags=form_tags,
+                            expires_in=DM_EXPIRES_IN,
                         )
                     else:
                         form_delivered = self.send_dm(
                             recipient_npub, welcome_text,
                             target_relay=candidate_relay,
                             rumor_tags=form_tags,
+                            expires_in=DM_EXPIRES_IN,
                         )
                     committed_relay = candidate_relay
                     break
@@ -2187,15 +2201,7 @@ class NostrCredentialExchange:
                 # (a bare str would raise "float > str" at runtime).
                 p_expiry = float(pending.get("expiry", 0) or 0)
                 if time.time() > p_expiry:
-                    try:
-                        await self._credential_vault.delete_credentials(
-                            f"__pending__{service}", sender_npub,
-                        )
-                    except Exception:
-                        logger.debug(
-                            "best-effort __pending__ cleanup (expired) failed",
-                            exc_info=True,
-                        )
+                    await self._delete_pending_if_same(sender_npub, service, str(pending["nonce"]))
                     return None, ErrorCode.COURIER_TOKEN_EXPIRED
                 self._adopt_pending(nonce_key, pending)
                 expected = self._pending_nonces[nonce_key]
@@ -2218,16 +2224,7 @@ class NostrCredentialExchange:
             self._pending_nonces.pop(nonce_key, None)
             self._pinned_relays.pop(nonce_key, None)
             self._bound_to.pop(nonce_key, None)
-            if self._credential_vault is not None:
-                try:
-                    await self._credential_vault.delete_credentials(
-                        f"__pending__{service}", sender_npub,
-                    )
-                except Exception:
-                    logger.debug(
-                        "best-effort __pending__ cleanup (token expired) failed",
-                        exc_info=True,
-                    )
+            await self._delete_pending_if_same(sender_npub, service, expected_phrase)
             return None, ErrorCode.COURIER_TOKEN_EXPIRED
 
         if nonce != expected_phrase or self._bound_to.get(nonce_key, "") != bound_to:
@@ -2239,6 +2236,28 @@ class NostrCredentialExchange:
         return pinned, None
 
     # ── Vault helpers ──────────────────────────────────────────────────
+
+    async def _delete_pending_if_same(self, npub: str, service: str, nonce: str) -> None:
+        """Drop the vault's pending record for a channel, but only if it is still
+        the request ``nonce`` that this process found expired.
+
+        The vault is shared by every process of the operator. A process that
+        remembers an expired request may be looking at a record another process
+        has since replaced with a fresh one; deleting by key alone would remove
+        that fresh request. Best-effort: a vault failure is logged, not raised.
+        """
+        if self._credential_vault is None:
+            return
+        try:
+            current = await self._vault_fetch(f"__pending__{service}", npub)
+            if current is None or str(current.get("nonce")) != nonce:
+                return
+            await self._credential_vault.delete_credentials(f"__pending__{service}", npub)
+        except Exception:
+            logger.debug(
+                "best-effort __pending__ cleanup (expired) failed", exc_info=True,
+            )
+
 
     async def _vault_fetch(
         self, service: str, sender_npub: str,

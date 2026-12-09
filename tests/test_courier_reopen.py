@@ -316,7 +316,7 @@ async def test_a_process_holding_an_older_nonce_accepts_the_current_one(operator
 
     with _stubbed(relay, a, b):
         first = await a.open_channel("x", greeting="Hi", recipient_npub=npub)
-        await _age(a, npub, "x", 11 * 60)
+        await _age(a, npub, "x", DM_EXPIRES_IN + 60)
         second = await b.open_channel("x", greeting="Hi", recipient_npub=npub)
 
         assert second["nonce"] != first["nonce"]
@@ -326,7 +326,53 @@ async def test_a_process_holding_an_older_nonce_accepts_the_current_one(operator
 
 
 @pytest.mark.asyncio
-async def test_a_stale_process_still_refuses_a_nonce_no_one_issued(operator, patron):
+async def test_a_stale_process_asked_for_an_unissued_nonce_keeps_the_newer_request(operator, patron):
+    """Process A remembers a request that has expired; process B has since
+    opened a fresh one. A is asked for a nonce nobody issued and finds its own
+    record expired, but the vault now holds B's fresh request, which A must
+    leave alone: A only forgets the record it created."""
+    relay = Relay()
+    vault = InMemoryVault()
+    a, b = _exchange(operator, vault), _exchange(operator, vault)
+    npub = patron.public_key.bech32()
+
+    with _stubbed(relay, a, b):
+        await a.open_channel("x", greeting="Hi", recipient_npub=npub)
+        await _age(a, npub, "x", DM_EXPIRES_IN + 60)
+        second = await b.open_channel("x", greeting="Hi", recipient_npub=npub)
+
+        assert await a._resolve_pinned_record(npub, "x", "wrong-guess-1") == (
+            None, ErrorCode.COURIER_TOKEN_EXPIRED,
+        )
+        assert (npub, "x") not in a._pending_nonces  # A drops its own lapsed record
+        assert (await b._vault_fetch("__pending__x", npub))["nonce"] == second["nonce"]
+        # and B's fresh request is still collectable
+        assert await b._resolve_pinned_record(npub, "x", second["nonce"]) == (RELAY, None)
+
+
+@pytest.mark.asyncio
+async def test_an_expired_request_nobody_replaced_is_still_removed_from_the_vault(operator, patron):
+    """The conditional delete still cleans up: when the vault holds the same
+    expired request, it goes."""
+    relay = Relay()
+    vault = InMemoryVault()
+    ex = _exchange(operator, vault)
+    npub = patron.public_key.bech32()
+
+    with _stubbed(relay, ex):
+        first = await ex.open_channel("x", greeting="Hi", recipient_npub=npub)
+        await _age(ex, npub, "x", DM_EXPIRES_IN + 60)
+        assert await ex._resolve_pinned_record(npub, "x", first["nonce"]) == (
+            None, ErrorCode.COURIER_TOKEN_EXPIRED,
+        )
+        assert await ex._vault_fetch("__pending__x", npub) is None
+
+
+@pytest.mark.asyncio
+async def test_a_cold_process_does_not_delete_a_newer_request_it_never_saw(operator, patron):
+    """A cold process reads an expired record from the vault; before it deletes,
+    another process replaces it. Modelled by a vault whose record changes
+    between the read and the delete."""
     relay = Relay()
     vault = InMemoryVault()
     a, b = _exchange(operator, vault), _exchange(operator, vault)
@@ -334,13 +380,26 @@ async def test_a_stale_process_still_refuses_a_nonce_no_one_issued(operator, pat
 
     with _stubbed(relay, a, b):
         first = await a.open_channel("x", greeting="Hi", recipient_npub=npub)
-        await _age(a, npub, "x", 11 * 60)
-        await b.open_channel("x", greeting="Hi", recipient_npub=npub)
+        await _age(a, npub, "x", DM_EXPIRES_IN + 60)
+        cold = _exchange(operator, vault)  # no memory of the channel
+        original_fetch = cold._vault_fetch
+        reads = {"n": 0}
+        second: dict = {}
 
-        assert await a._resolve_pinned_record(npub, "x", "wrong-guess-1") == (
-            None, ErrorCode.COURIER_NONCE_MISMATCH,
+        async def fetch_then_replace(service, who):
+            blob = await original_fetch(service, who)
+            reads["n"] += 1
+            if reads["n"] == 1:
+                second.update(await b.open_channel("x", greeting="Hi", recipient_npub=npub))
+            return blob
+
+        cold._vault_fetch = fetch_then_replace  # type: ignore[method-assign]
+        assert await cold._resolve_pinned_record(npub, "x", "whatever-1") == (
+            None, ErrorCode.COURIER_TOKEN_EXPIRED,
         )
-        assert a._pending_nonces[(npub, "x")][0] == first["nonce"]
+        assert second["nonce"] != first["nonce"]
+        kept = await b._vault_fetch("__pending__x", npub)
+        assert kept is not None and kept["nonce"] == second["nonce"]
 
 
 @pytest.mark.asyncio
