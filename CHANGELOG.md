@@ -5,6 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.138.0] — 2026-12-08
+
+### Changed
+
+- A Secure Courier request DM now stays on the relays (NIP-40) for one hour, the same as its nonce (`DM_EXPIRES_IN = _DEFAULT_FRESHNESS`), up from ten minutes. The courier link's `exp` follows it, so a link no longer says "expired" while the nonce is still good. Every other DM (success and NACK notes, confirmations, the low-balance reminder marker) keeps its ten minutes through the new `OTHER_DM_EXPIRES_IN`. Because the request DM and the nonce now lapse together, a lapsed unbound request is reported `courier_token_expired` rather than `courier_nonce_mismatch`. The in-memory-relay check now refuses a relay whose NIP-11 retention for DMs is under an hour.
+- A process that finds its own courier request expired now removes the vault's pending record only if the vault still holds that same request (same nonce). Before, it deleted by key, so a stale process could delete a fresher request another process had just opened. The same check guards the cold-start path that reads an expired record from the vault.
+
+### Fixed
+
+- A relay that says it keeps events only in memory is never pinned as a Secure Courier rendezvous. Before pinning, the courier reads the relay's NIP-11 document (3 s timeout, cached with the DM-read verdict) and refuses a relay whose `software`, `name` or `description` matches `IN_MEMORY_RELAY_MARKERS` (memlay and similar) or whose `retention` keeps DMs for less than a courier DM lives. Such a relay answered `OK` to the write and `EOSE` to the read, then lost the DM, so a patron's reply came back as `courier_not_found`. A relay that serves no NIP-11 document is judged exactly as before.
+
 ## [0.137.0] — 2026-12-05
 
 ### Changed
