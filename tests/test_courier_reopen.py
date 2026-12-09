@@ -350,6 +350,30 @@ async def test_a_stale_process_still_refuses_a_nonce_no_one_issued(operator, pat
 
 
 @pytest.mark.asyncio
+async def test_a_stale_process_asked_for_an_unissued_nonce_keeps_the_newer_request(operator, patron):
+    """PINNED (before the fix): process A remembers a request that has expired;
+    process B has since opened a fresh one. A is asked for a nonce nobody
+    issued, finds its own record expired, and deletes the vault's pending
+    record, which is now B's fresh request."""
+    relay = Relay()
+    vault = InMemoryVault()
+    a, b = _exchange(operator, vault), _exchange(operator, vault)
+    npub = patron.public_key.bech32()
+
+    with _stubbed(relay, a, b):
+        await a.open_channel("x", greeting="Hi", recipient_npub=npub)
+        await _age(a, npub, "x", DM_EXPIRES_IN + 60)
+        second = await b.open_channel("x", greeting="Hi", recipient_npub=npub)
+
+        assert await a._resolve_pinned_record(npub, "x", "wrong-guess-1") == (
+            None, ErrorCode.COURIER_TOKEN_EXPIRED,
+        )
+        # The bug: B's fresh request is gone from the vault.
+        assert await b._vault_fetch("__pending__x", npub) is None
+        assert second["nonce"]
+
+
+@pytest.mark.asyncio
 async def test_a_stale_expired_record_does_not_delete_the_current_one(operator, patron):
     """A remembers a channel whose nonce has expired; B opened the current one.
     Collecting with the current nonce on A must not treat it as expired and
