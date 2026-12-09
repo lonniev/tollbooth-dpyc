@@ -379,25 +379,27 @@ async def test_a_cold_process_does_not_delete_a_newer_request_it_never_saw(opera
     npub = patron.public_key.bech32()
 
     with _stubbed(relay, a, b):
-        await a.open_channel("x", greeting="Hi", recipient_npub=npub)
+        first = await a.open_channel("x", greeting="Hi", recipient_npub=npub)
         await _age(a, npub, "x", DM_EXPIRES_IN + 60)
         cold = _exchange(operator, vault)  # no memory of the channel
         original_fetch = cold._vault_fetch
         reads = {"n": 0}
+        second: dict = {}
 
         async def fetch_then_replace(service, who):
             blob = await original_fetch(service, who)
             reads["n"] += 1
             if reads["n"] == 1:
-                await b.open_channel("x", greeting="Hi", recipient_npub=npub)
+                second.update(await b.open_channel("x", greeting="Hi", recipient_npub=npub))
             return blob
 
         cold._vault_fetch = fetch_then_replace  # type: ignore[method-assign]
         assert await cold._resolve_pinned_record(npub, "x", "whatever-1") == (
             None, ErrorCode.COURIER_TOKEN_EXPIRED,
         )
+        assert second["nonce"] != first["nonce"]
         kept = await b._vault_fetch("__pending__x", npub)
-        assert kept is not None and kept["nonce"]
+        assert kept is not None and kept["nonce"] == second["nonce"]
 
 
 @pytest.mark.asyncio
