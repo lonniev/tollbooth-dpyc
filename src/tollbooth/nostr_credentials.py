@@ -2201,15 +2201,7 @@ class NostrCredentialExchange:
                 # (a bare str would raise "float > str" at runtime).
                 p_expiry = float(pending.get("expiry", 0) or 0)
                 if time.time() > p_expiry:
-                    try:
-                        await self._credential_vault.delete_credentials(
-                            f"__pending__{service}", sender_npub,
-                        )
-                    except Exception:
-                        logger.debug(
-                            "best-effort __pending__ cleanup (expired) failed",
-                            exc_info=True,
-                        )
+                    await self._delete_pending_if_same(sender_npub, service, str(pending["nonce"]))
                     return None, ErrorCode.COURIER_TOKEN_EXPIRED
                 self._adopt_pending(nonce_key, pending)
                 expected = self._pending_nonces[nonce_key]
@@ -2232,16 +2224,7 @@ class NostrCredentialExchange:
             self._pending_nonces.pop(nonce_key, None)
             self._pinned_relays.pop(nonce_key, None)
             self._bound_to.pop(nonce_key, None)
-            if self._credential_vault is not None:
-                try:
-                    await self._credential_vault.delete_credentials(
-                        f"__pending__{service}", sender_npub,
-                    )
-                except Exception:
-                    logger.debug(
-                        "best-effort __pending__ cleanup (token expired) failed",
-                        exc_info=True,
-                    )
+            await self._delete_pending_if_same(sender_npub, service, expected_phrase)
             return None, ErrorCode.COURIER_TOKEN_EXPIRED
 
         if nonce != expected_phrase or self._bound_to.get(nonce_key, "") != bound_to:
@@ -2253,6 +2236,28 @@ class NostrCredentialExchange:
         return pinned, None
 
     # ── Vault helpers ──────────────────────────────────────────────────
+
+    async def _delete_pending_if_same(self, npub: str, service: str, nonce: str) -> None:
+        """Drop the vault's pending record for a channel, but only if it is still
+        the request ``nonce`` that this process found expired.
+
+        The vault is shared by every process of the operator. A process that
+        remembers an expired request may be looking at a record another process
+        has since replaced with a fresh one; deleting by key alone would remove
+        that fresh request. Best-effort: a vault failure is logged, not raised.
+        """
+        if self._credential_vault is None:
+            return
+        try:
+            current = await self._vault_fetch(f"__pending__{service}", npub)
+            if current is None or str(current.get("nonce")) != nonce:
+                return
+            await self._credential_vault.delete_credentials(f"__pending__{service}", npub)
+        except Exception:
+            logger.debug(
+                "best-effort __pending__ cleanup (expired) failed", exc_info=True,
+            )
+
 
     async def _vault_fetch(
         self, service: str, sender_npub: str,
