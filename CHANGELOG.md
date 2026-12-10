@@ -5,6 +5,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.139.0] — 2026-12-10
+
+### Changed
+
+- Schema preparation is version 7. It no longer creates the `anchors` table. Existing tables are not dropped.
+
+### Removed
+
+- Ledger notarization is removed: the tools `notarize_ledger`, `get_notarization_proof` and `list_notarizations`; `tollbooth.ots` (`MerkleTree`, `InclusionProof`, `OTSCalendarClient`); `tollbooth.tools.notarization`; the Neon vault methods that read and wrote anchor rows, including `fetch_all_balances`; the `ots_enabled` and `ots_calendars` arguments on `OperatorRuntime` and `TollboothConfig`; and the empty `ots` extra. A stored pricing model that still names the retired tool ids still loads. The `anchors` table is left in place.
+
 ## [0.138.0] — 2026-12-08
 
 ### Changed
