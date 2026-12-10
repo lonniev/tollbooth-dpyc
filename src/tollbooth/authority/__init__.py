@@ -26,7 +26,6 @@ Minimal Authority ``server.py``::
         vault_source="env",       # Authority self-provisions its Neon
         purchase_mode="auto",     # certify-up derived from the registry chain
         service_name="My Authority",
-        ots_enabled=True,
         operator_credential_template=OPERATOR_CREDENTIAL_TEMPLATE,
     )
 

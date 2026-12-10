@@ -47,7 +47,6 @@ from tollbooth.operator_protocol import (
     validate_operator_tools,
 )
 from tollbooth.oracle_protocol import OracleProtocol
-from tollbooth.ots import InclusionProof, MerkleTree, OTSCalendarClient
 from tollbooth.patron_session import PatronSessionCache
 from tollbooth.pricing import ToolPricing
 from tollbooth.pricing_model import PipelineStep, PricingModel, ToolPrice
@@ -302,14 +301,12 @@ __all__ = [
     "FreeTrialConstraint",
     "HappyHourConstraint",
     "IdentityCredentialError",
-    "InclusionProof",
     "InvoiceRecord",
     "JsonExpressionConstraint",
     "LedgerCache",
     "LedgerSnapshot",
     "LlmRoute",
     "LoyaltyDiscountConstraint",
-    "MerkleTree",
     "NeonQueryError",
     "NeonVault",
     "NostrAuditPublisher",
@@ -319,7 +316,6 @@ __all__ = [
     "NotificationPreferences",
     "OAuthProviderConfig",
     "OAuthSituation",
-    "OTSCalendarClient",
     "ObsoletePractice",
     "OperatorConformanceError",
     "OperatorProtocol",

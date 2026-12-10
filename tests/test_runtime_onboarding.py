@@ -450,28 +450,6 @@ class TestPatronToolRegistration:
 
 
 # ---------------------------------------------------------------------------
-# OTS config on runtime
-# ---------------------------------------------------------------------------
-
-
-class TestOTSConfig:
-    def test_ots_defaults(self) -> None:
-        rt = _make_runtime()
-        assert rt._ots_enabled is True
-        assert rt._ots_calendars is None
-
-    def test_ots_enabled(self) -> None:
-        rt = OperatorRuntime(
-            tool_registry={},
-            service_name="Test",
-            ots_enabled=True,
-            ots_calendars=["https://cal1.example.com"],
-        )
-        assert rt._ots_enabled is True
-        assert rt._ots_calendars == ["https://cal1.example.com"]
-
-
-# ---------------------------------------------------------------------------
 # load_credentials routing
 # ---------------------------------------------------------------------------
 

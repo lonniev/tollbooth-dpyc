@@ -3135,7 +3135,7 @@ requires-dist = [
     { name = "websocket-client", marker = "extra == 'nostr'", specifier = ">=1.6.0" },
     { name = "x402", marker = "extra == 'x402'", specifier = ">=2.8.0" },
 ]
-provides-extras = ["nostr", "authority", "keyring", "ots", "x402", "constraints", "modal", "dev"]
+provides-extras = ["nostr", "authority", "keyring", "x402", "constraints", "modal", "dev"]
 
 [[package]]
 name = "toml"

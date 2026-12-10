@@ -19,7 +19,6 @@ Typical Authority ``server.py``::
         vault_source="env",       # Authority self-provisions its Neon
         purchase_mode="auto",     # certify-up derived from the registry chain
         service_name="My Authority",
-        ots_enabled=True,
         operator_credential_template=OPERATOR_CREDENTIAL_TEMPLATE,
     )
 
@@ -935,7 +934,7 @@ def register_authority_tools(
         runtime: The OperatorRuntime instance, configured by the caller
             with ``vault_source="env"`` (Authorities self-provision Neon),
             ``purchase_mode="auto"`` (derive certify-up from the registry
-            chain), ``ots_enabled=True``, and the Authority's tool_registry
+            chain), and the Authority's tool_registry
             (``STANDARD_IDENTITIES`` merged with ``AUTHORITY_TOOL_REGISTRY``).
         slug: Tool name prefix (default ``"authority"``).
     """

@@ -84,35 +84,6 @@ OPERATOR_BASE_CATALOG: list[ToolPathInfo] = [
         cost_tier="FREE",
         agent_hint="Return the Operator's health and version info.",
     ),
-    # ── Hot-path (Bitcoin Notarization) ────────────────────────────
-    ToolPathInfo(
-        tool_name="notarize_ledger",
-        path=ToolPath.HOT,
-        requires_auth=True,
-        cost_tier="RESTRICTED",
-        agent_hint=(
-            "Create a Bitcoin-notarized snapshot of all patron balances. "
-            "Builds a Merkle tree and submits the root to OpenTimestamps "
-            "calendars. Bitcoin confirmation in 1-6 hours. Operator-only."
-        ),
-    ),
-    ToolPathInfo(
-        tool_name="get_notarization_proof",
-        path=ToolPath.HOT,
-        requires_auth=True,
-        cost_tier="READ",
-        agent_hint=(
-            "Get a verifiable Merkle inclusion proof that a patron's "
-            "balance was included in a Bitcoin-notarized snapshot."
-        ),
-    ),
-    ToolPathInfo(
-        tool_name="list_notarizations",
-        path=ToolPath.HOT,
-        requires_auth=False,
-        cost_tier="FREE",
-        agent_hint="List recent Bitcoin notarization records.",
-    ),
     # ── Hot-path (Secure Courier) ──────────────────────────────────
     ToolPathInfo(
         tool_name="session_status",
@@ -360,6 +331,21 @@ OPERATOR_OBSOLETE_PRACTICES: list[ObsoletePractice] = [
             "this is the patron's choice, not the agent's assumption."
         ),
         deprecated_since="2026-03-04",
+    ),
+    ObsoletePractice(
+        pattern="notarize_ledger() / get_notarization_proof() / list_notarizations()",
+        replaced_by=(
+            "Nothing. These tools were removed. Do not call them and do not "
+            "look for a replacement."
+        ),
+        reason=(
+            "Ledger notarization was removed in 0.139.0. A receipt could not "
+            "be checked by anyone but the operator that stored it: the "
+            "evidence stayed in that operator's own database, and the ledger "
+            "contents were not stored with the hash. Stop calling "
+            "notarize_ledger, get_notarization_proof, and list_notarizations."
+        ),
+        deprecated_since="2026-12-10",
     ),
 ]
 

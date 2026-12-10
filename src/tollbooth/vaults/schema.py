@@ -33,9 +33,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 # sha256 of every concern's statements rendered for the test schema "op_test".
-SCHEMA_DIGEST = "14ef254b806660b87d88f874c5c1700e4ef5544707292af39027fc95aacddf90"
+SCHEMA_DIGEST = "3577a60076480424f72429860ff26599c641f1d7f0dc1c81707664d5612940bc"
 
 Statements = Callable[[Callable[[str], str], str], list[str]]
 
@@ -70,14 +70,10 @@ def concerns() -> tuple[tuple[str, Statements], ...]:
     from tollbooth.vaults.neon import (
         ledger_schema_statements as ledger,
     )
-    from tollbooth.vaults.neon import (
-        notarization_schema_statements as notarization,
-    )
     from tollbooth.vaults.peer_grant_store import schema_statements as peer_grants
 
     return (
         ("ledger", ledger),
-        ("notarization", notarization),
         ("pricing", pricing),
         ("coupons", coupons),
         ("async_jobs", async_jobs),

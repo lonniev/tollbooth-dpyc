@@ -206,8 +206,6 @@ def register(
         # none). Free and unauthenticated so an agent can answer "do I need
         # credentials here?" before proving anything.
         status["patron_auth"] = rt.patron_auth_block()
-        if rt._ots_enabled:
-            status["notarization"] = rt.notarization_status()
         # How many calls since this process started still carried their proof
         # in a tool argument rather than on the connection.
         # Durable long-runner diagnostics: the non-secret key_id names the

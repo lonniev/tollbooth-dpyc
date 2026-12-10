@@ -1922,10 +1922,7 @@
       "x_delete_coupon",
       "x_redeem_coupon",
       "x_list_my_coupons",
-      "x_forget_coupon",
-      "x_notarize_ledger",
-      "x_get_notarization_proof",
-      "x_list_notarizations"
+      "x_forget_coupon"
     ],
     "registry_capabilities": [
       "account_statement",
@@ -1945,7 +1942,6 @@
       "forget_credentials",
       "get_my_properties",
       "get_nostr_profile",
-      "get_notarization_proof",
       "get_operator_onboarding_status",
       "get_operator_properties",
       "get_patron_credential_fields",
@@ -1956,10 +1952,8 @@
       "list_constraint_types",
       "list_coupons",
       "list_my_coupons",
-      "list_notarizations",
       "list_peer_grants",
       "mint_coupon",
-      "notarize_ledger",
       "oracle_about",
       "oracle_get_tax_rate",
       "oracle_how_to_join",
@@ -3898,90 +3892,6 @@
           "type": "object"
         },
         "title": "Forget coupon"
-      },
-      {
-        "annotations": {
-          "destructive_hint": false,
-          "idempotent_hint": false,
-          "open_world_hint": true,
-          "read_only_hint": false
-        },
-        "description": "Build a Merkle tree of all patron balances and submit the root\nto Bitcoin via OpenTimestamps.\n\nOperator-only background task. Bitcoin confirmation takes 1-6 hours.\nFree \u2014 no credits required.\n\nRESTRICTED to operator \u2014 requires proof (nsec-signed).",
-        "input_schema": {
-          "additionalProperties": false,
-          "properties": {},
-          "type": "object"
-        },
-        "name": "x_notarize_ledger",
-        "output_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "title": "Notarize ledger"
-      },
-      {
-        "annotations": {
-          "destructive_hint": false,
-          "idempotent_hint": true,
-          "open_world_hint": false,
-          "read_only_hint": true
-        },
-        "description": "Generate a Merkle inclusion proof that a patron's balance was\nincluded in a Bitcoin-notarized snapshot.",
-        "input_schema": {
-          "additionalProperties": false,
-          "properties": {
-            "notarization_id": {
-              "description": "The notarization record ID.",
-              "type": "string"
-            },
-            "npub": {
-              "description": "The patron's Nostr public key (npub1...). The\nconnection must prove it: whether an npub is in a\nsnapshot says whether it is a patron here.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "notarization_id",
-            "npub"
-          ],
-          "type": "object"
-        },
-        "name": "x_get_notarization_proof",
-        "output_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "title": "Notarization proof"
-      },
-      {
-        "annotations": {
-          "destructive_hint": false,
-          "idempotent_hint": true,
-          "open_world_hint": false,
-          "read_only_hint": true
-        },
-        "description": "List recent Bitcoin notarization records.",
-        "input_schema": {
-          "additionalProperties": false,
-          "properties": {
-            "limit": {
-              "default": 20,
-              "description": "Maximum records to return (default 20).",
-              "type": "integer"
-            },
-            "status": {
-              "default": "",
-              "description": "Optional filter (e.g., 'submitted', 'confirmed').",
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "name": "x_list_notarizations",
-        "output_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "title": "Notarizations"
       }
     ]
   }

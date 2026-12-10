@@ -6,7 +6,7 @@ service_status, Secure Courier, Oracle delegation, pricing, onboarding)
 on any FastMCP app.  Operators call this once and only write domain tools.
 
 Encapsulates bootstrap, vault initialization, ledger cache, credit
-gating, Secure Courier, OTS anchoring, and npub resolution. Operators
+gating, Secure Courier, and npub resolution. Operators
 instantiate this once and delegate all DPYC protocol operations to it.
 
 Supports dual credential templates:
@@ -266,8 +266,6 @@ class OperatorRuntime:
         patron_credential_greeting: str = "",
         service_name: str = "",
         constraint_gate: Any | None = None,
-        ots_enabled: bool = True,
-        ots_calendars: list[str] | None = None,
         on_forget: Any | None = None,
         operator_settings: dict[str, Any] | None = None,
         operator_properties: dict[str, Any] | None = None,
@@ -284,13 +282,7 @@ class OperatorRuntime:
         self._nsec_env_var = nsec_env_var
         self._credential_validator = credential_validator
         # Registry keyed by UUID — the sole economic key.
-        # Exclude OTS tools when notarization is disabled so they
-        # don't appear in the pricing model as stale entries.
-        _OTS_CAPABILITIES = {"notarize_ledger", "get_notarization_proof", "list_notarizations"}
-        registry = tool_registry or {}
-        if not ots_enabled:
-            registry = {k: v for k, v in registry.items() if v.capability not in _OTS_CAPABILITIES}
-        self._tool_registry: dict[str, ToolIdentity] = registry
+        self._tool_registry: dict[str, ToolIdentity] = tool_registry or {}
         self._slug: str = ""  # set by register_standard_tools
         # Set by register_standard_tools so runtime-synthesized (dynamic)
         # tools can be (de)registered later: the FastMCP app + the slug-
@@ -306,8 +298,6 @@ class OperatorRuntime:
         self._patron_credential_greeting = patron_credential_greeting
         self._service_name = service_name
         self._constraint_gate = constraint_gate
-        self._ots_enabled = ots_enabled
-        self._ots_calendars = ots_calendars
         self._on_forget = on_forget  # callback(service, npub) on credential forget
         self._operator_settings: dict[str, Any] = operator_settings or {}
         # What the operator and each patron may tune (tollbooth.properties).
@@ -3661,7 +3651,7 @@ class OperatorRuntime:
     _DEMAND_PRUNE_INTERVAL_SECONDS = 3600
 
     def _fire_and_forget_prune_demand(self) -> None:
-        """Drop per-minute demand counts no window still reads, rate-limited like the OTS check.
+        """Drop per-minute demand counts no window still reads, at most once an hour.
 
         Kept for the longest global rolling window in the active model
         (``periodic_refresh`` with global scope, and ``surge_pricing``), and at
@@ -3712,110 +3702,6 @@ class OperatorRuntime:
                 )
 
         asyncio.create_task(_increment())
-
-    # ------------------------------------------------------------------
-    # Opportunistic OTS notarization
-    # ------------------------------------------------------------------
-
-    _OTS_INTERVAL_SECONDS = 3600  # 60 minutes between notarizations
-    # Monotonic time of the last check, or None before the first. Not 0.0:
-    # monotonic counts from boot, so a container younger than an hour would
-    # read "checked recently" forever and never notarize.
-    _ots_last_check: float | None = None
-    _ots_running: bool = False     # prevent concurrent notarizations
-    _ots_task: Any = None          # the running task, held so it is not collected
-    _ots_status: dict[str, Any] | None = None
-
-    def notarization_status(self) -> dict[str, Any]:
-        """What the background notarizer last did in this process. No secrets:
-        stage names and exception type names only."""
-        return dict(self._ots_status or {"last_attempt_at": None})
-
-    def fire_and_forget_notarize_if_stale(self) -> None:
-        """Notarize if the last snapshot is stale, and confirm older ones.
-
-        Piggybacks on tool calls — checked on every paid_tool invocation.
-        Uses monotonic time to rate-limit vault queries to once per interval.
-        Non-blocking: the work runs as a background task. What it last did is
-        kept in ``notarization_status()`` and shown by ``service_status``.
-        """
-        if not self._ots_enabled or self._ots_running:
-            return
-
-        import asyncio
-        import time as _time
-
-        now = _time.monotonic()
-        if (
-            self._ots_last_check is not None
-            and (now - self._ots_last_check) < self._OTS_INTERVAL_SECONDS
-        ):
-            return  # checked recently, skip
-        self._ots_last_check = now
-
-        async def _maybe_notarize() -> None:
-            from datetime import datetime
-
-            from tollbooth.tools.notarization import (
-                notarize_ledger_tool,
-                upgrade_pending_anchors,
-            )
-
-            self._ots_running = True
-            status: dict[str, Any] = dict(self._ots_status or {})
-            status["last_attempt_at"] = datetime.now(UTC).isoformat()
-            status.pop("last_error", None)
-            stage = "vault"
-            try:
-                vault = await self.vault()
-                stage = "confirm"
-                try:
-                    status["last_confirm"] = await upgrade_pending_anchors(
-                        vault, self._ots_calendars,
-                    )
-                except Exception as exc:  # noqa: BLE001 — confirming must not stop notarizing
-                    logger.warning("OTS confirmation failed: %s", type(exc).__name__)
-                    status["last_error"] = {"stage": stage, "error_type": type(exc).__name__}
-                stage = "list_anchors"
-                anchors = await vault.list_anchors(limit=1)
-                if anchors:
-                    created = anchors[0].get("created_at", "")
-                    if isinstance(created, str) and created:
-                        last_ts = datetime.fromisoformat(created).timestamp()
-                    elif hasattr(created, "timestamp"):
-                        last_ts = created.timestamp()
-                    else:
-                        last_ts = 0.0
-                    age = datetime.now(UTC).timestamp() - last_ts
-                    if age < self._OTS_INTERVAL_SECONDS:
-                        return  # recent enough
-
-                stage = "notarize"
-                result = await notarize_ledger_tool(vault, self._ots_calendars)
-                if result.get("unchanged"):
-                    status["last_unchanged_at"] = status["last_attempt_at"]
-                elif result.get("success"):
-                    status["last_notarized_at"] = result.get("created_at")
-                    logger.info(
-                        "Opportunistic OTS notarization: %s (%d leaves, %d calendars)",
-                        result.get("root_hash", "")[:16],
-                        result.get("leaf_count", 0),
-                        result.get("calendars_submitted", 0),
-                    )
-                else:
-                    status["last_error"] = {"stage": stage, "error_type": "refused"}
-                    logger.warning("Opportunistic OTS notarization failed: %s", result.get("error"))
-            except Exception as exc:  # noqa: BLE001
-                status["last_error"] = {"stage": stage, "error_type": type(exc).__name__}
-                logger.warning(
-                    "Opportunistic OTS notarization failed at %s: %s",
-                    stage, type(exc).__name__,
-                )
-            finally:
-                self._ots_status = status
-                self._ots_running = False
-
-        self._ots_task = asyncio.create_task(_maybe_notarize())
 
     # ------------------------------------------------------------------
     # Claim-check async jobs
@@ -4084,8 +3970,8 @@ class OperatorRuntime:
         """Claim and execute a job; persist its outcome.
 
         Survives the tool response because Horizon containers are
-        long-lived SSE servers — same mechanism as the fire-and-forget
-        notarization above. Safe to spawn redundantly: the atomic
+        long-lived SSE servers, the same way the other fire-and-forget
+        work on this runtime does. Safe to spawn redundantly: the atomic
         claim_for_run ensures exactly one container runs an attempt.
         """
         import asyncio
@@ -4291,7 +4177,7 @@ class OperatorRuntime:
         return response
 
     def _fire_and_forget_purge_expired_jobs(self, store: Any) -> None:
-        """Opportunistic cleanup, rate-limited like the OTS check."""
+        """Opportunistic cleanup, at most once every five minutes."""
         import asyncio
         import time as _time
 
@@ -4429,7 +4315,6 @@ class OperatorRuntime:
 
                 rt.fire_and_forget_demand_increment(rt.mcp_name_for(tool_id))
                 rt.fire_and_forget_supply_increment(rt.mcp_name_for(tool_id))
-                rt.fire_and_forget_notarize_if_stale()
                 if isinstance(result, dict):
                     result = await rt.inject_low_balance_warning(result, npub)
                 return result
@@ -4743,7 +4628,6 @@ def register_standard_tools(
         credits,
         identities,
         nostr_profile,
-        notarization,
         oauth,
         oracle,
         peer,
@@ -4807,7 +4691,6 @@ def register_standard_tools(
     nostr_profile.register(mcp, rt, tool)
     constraints.register(mcp, rt, tool)
     coupons.register(mcp, rt, tool)
-    notarization.register(mcp, rt, tool)
 
     append_agent_guidance(mcp, slug, holder_auth=rt.holder_auth_enabled)
 
