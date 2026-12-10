@@ -56,7 +56,6 @@ keyring = [
     # (OpenAPI SSRF/path traversal). Versions through 3.1.1 remain vulnerable.
     "fastmcp>=3.2.0",
 ]
-ots = []  # Reserved — no extra deps needed (uses stdlib hashlib + existing httpx)
 x402 = [
     "x402>=2.8.0",
     "eth-account>=0.13.0",

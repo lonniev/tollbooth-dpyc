@@ -241,11 +241,6 @@ SET_OPERATOR_PROPERTY_UUID           = "95c90ae4-6b22-5b45-a9e5-43e9ba85e6b3"
 GET_MY_PROPERTIES_UUID               = "0ea86533-d32e-5834-9e19-73511b61dcc3"
 SET_MY_PROPERTY_UUID                 = "90b2cced-68a3-543b-8b86-173ce17d6508"
 
-# OTS notarization
-NOTARIZE_LEDGER_UUID                 = "fa72cde0-35a6-5fb3-8a49-85041cf3fb6c"
-GET_NOTARIZATION_PROOF_UUID          = "144b6fd8-6409-5642-a72a-d0b14434de73"
-LIST_NOTARIZATIONS_UUID              = "6600a576-84a1-5952-bbb9-350b2ee73ef9"
-
 # Live standard tools that were on the wire without STANDARD_IDENTITIES rows
 # (same Reconcile blind spot as a missing domain declaration — issue #175).
 RESTORE_NEON_SCHEMA_UUID             = "dec2a287-e5f1-5b33-a4ca-2d04de4de0f1"
@@ -483,17 +478,6 @@ _STANDARD_LIST: list[ToolIdentity] = [
     ToolIdentity(tool_id=SET_MY_PROPERTY_UUID, capability="set_my_property",
                  category="free", title="Set my property", behavior=WRITES,
                  intent="Set one of the patron's own properties, or return it to its default."),
-
-    # -- OTS notarization --
-    ToolIdentity(tool_id=NOTARIZE_LEDGER_UUID, capability="notarize_ledger", category="restricted",
-                 title="Notarize ledger", behavior=CREATES_REMOTE,
-                 intent="Submit patron balance Merkle root to Bitcoin via OTS."),
-    ToolIdentity(tool_id=GET_NOTARIZATION_PROOF_UUID, capability="get_notarization_proof", category="free",
-                 title="Notarization proof", behavior=READS,
-                 intent="Generate a Merkle inclusion proof for a patron balance."),
-    ToolIdentity(tool_id=LIST_NOTARIZATIONS_UUID, capability="list_notarizations", category="free",
-                 title="Notarizations", behavior=READS,
-                 intent="List recent Bitcoin notarization records."),
 
     # -- Coupon CRUD (wheel 0.41.0+) --
     # Operator-restricted: mint / list / update / delete.  Patrons hit

@@ -181,6 +181,22 @@ def test_duplicate_pricing_indexes_are_dropped_only_on_a_prefixed_schema():
     assert not any(s.startswith("DROP INDEX") for s in plain), "on public, the names are the same index"
 
 
+def test_preparation_neither_creates_nor_drops_the_anchors_table():
+    """The retired notarization table is left alone.
+
+    Schema prep used to create ``anchors``. It no longer does, and it must
+    not drop the table either: deleting live rows is a separate, reviewed
+    step, not something a redeploy does on its own.
+    """
+    sqls: list[str] = []
+    for name, statements in concerns():
+        assert name != "notarization", name
+        sqls.extend(statements(lambda n: f"op_test.{n}", "op_test_"))
+    blob = "\n".join(sqls).lower()
+    assert "anchors" not in blob
+    assert "drop table" not in blob
+
+
 def test_a_ddl_change_cannot_ship_behind_a_stale_crumb():
     got = digest(lambda n: f"op_test.{n}", "op_test_")
     assert got == SCHEMA_DIGEST, (

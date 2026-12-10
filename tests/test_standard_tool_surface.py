@@ -38,7 +38,6 @@ def _every_conditional_on() -> OperatorRuntime:
     return OperatorRuntime(
         tool_registry=dict(STANDARD_IDENTITIES),
         nsec_env_var="__UNUSED__",
-        ots_enabled=True,
         patron_credential_template=CredentialTemplate(
             service="test-patron", version=1, description="Test.",
             fields={"api_key": FieldSpec(required=True, sensitive=True, description="Key.")},
@@ -51,7 +50,7 @@ def _every_conditional_on() -> OperatorRuntime:
 
 def _every_conditional_off() -> OperatorRuntime:
     return OperatorRuntime(
-        tool_registry=dict(STANDARD_IDENTITIES), nsec_env_var="__UNUSED__", ots_enabled=False,
+        tool_registry=dict(STANDARD_IDENTITIES), nsec_env_var="__UNUSED__",
     )
 
 
@@ -159,7 +158,6 @@ async def test_the_configs_differ_where_tools_are_conditional(clean_env: None) -
         "x_request_patron_credentials", "x_receive_patron_credentials",
         "x_get_operator_properties", "x_set_operator_property",
         "x_begin_oauth", "x_check_oauth_status",
-        "x_notarize_ledger", "x_get_notarization_proof", "x_list_notarizations",
     }
     assert "## Connecting" in on["instructions"]
     assert "## Connecting" not in off["instructions"]

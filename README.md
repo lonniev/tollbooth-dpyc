@@ -306,14 +306,6 @@ and `forget_credentials` only when the whole row should go.
 | `list_my_coupons` | Free | The coupons a patron has redeemed, with each one's status |
 | `forget_coupon` | Free | Remove a coupon from the patron's redemption list (the coupon itself remains) |
 
-### OpenTimestamps (when `ots_enabled=True`)
-
-| Tool | Cost | Purpose |
-|------|------|---------|
-| `notarize_ledger` | Free | Anchor all ledger state to Bitcoin via Merkle tree + OTS |
-| `get_notarization_proof` | Free | Merkle inclusion proof for a specific patron |
-| `list_notarizations` | Free | All Bitcoin-anchored ledger snapshots |
-
 ### Conditional Tools
 
 | Tool | Condition | Purpose |
@@ -345,7 +337,6 @@ runtime = OperatorRuntime(
     tool_registry={**STANDARD_IDENTITIES, **AUTHORITY_TOOL_REGISTRY},
     vault_source="env",      # Authority self-provisions its Neon from env
     purchase_mode="auto",    # derive direct/certified from the registry chain
-    ots_enabled=True,
     operator_credential_template=OPERATOR_CREDENTIAL_TEMPLATE,
 )
 
@@ -437,10 +428,6 @@ OperatorRuntime(
 
     # Constraints
     constraint_gate=None,         # Legacy — use the pricing model's per-tool chains instead
-
-    # OpenTimestamps
-    ots_enabled=True,
-    ots_calendars=["https://a.pool.opentimestamps.org"],
 
     # Npub proof
     npub_proof_field="confirm",   # Field name in proof DM
@@ -675,12 +662,6 @@ The Authority uses the `authority` schema. Each certified operator receives an i
 ### Low-Balance Notifications
 
 `NotificationManager` sends proactive NIP-44 DMs when a patron's balance crosses thresholds or tranches approach expiration. Fire-and-forget — never blocks the tool path.
-
----
-
-## OpenTimestamps Bitcoin Anchoring
-
-Anchor ledger state to the Bitcoin blockchain for irrefutable, timestamped proofs. `MerkleTree` builds a SHA-256 tree over all `(npub, ledger_json)` entries. `OTSCalendarClient` submits the root hash to public OTS calendar servers (no API key required).
 
 ---
 

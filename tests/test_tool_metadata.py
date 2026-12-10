@@ -21,7 +21,6 @@ async def listed_tools(monkeypatch):
     rt = OperatorRuntime(
         tool_registry={**STANDARD_IDENTITIES, **AUTHORITY_TOOL_REGISTRY},
         nsec_env_var="__UNUSED__",
-        ots_enabled=True,
         patron_credential_template=CredentialTemplate(
             service="test-patron", version=1, description="Test.",
             fields={"api_key": FieldSpec(required=True, sensitive=True, description="Key.")},

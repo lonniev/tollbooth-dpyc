@@ -36,8 +36,6 @@ class TestConfigBackwardsCompatibility:
         assert config.authority_npub is None
         assert config.flush_batch_size == 10
         assert config.flush_staleness_secs == 120.0
-        assert config.ots_enabled is True
-        assert config.ots_calendars is None
 
     def test_all_existing_fields_settable(self):
         """All original fields can be set via keyword args."""
@@ -49,8 +47,6 @@ class TestConfigBackwardsCompatibility:
             authority_npub="npub1xxx",
             flush_batch_size=5,
             flush_staleness_secs=60.0,
-            ots_enabled=True,
-            ots_calendars="https://cal1,https://cal2",
         )
         assert config.btcpay_host == "https://pay.example.com"
         assert config.btcpay_store_id == "store123"
@@ -59,8 +55,6 @@ class TestConfigBackwardsCompatibility:
         assert config.authority_npub == "npub1xxx"
         assert config.flush_batch_size == 5
         assert config.flush_staleness_secs == 60.0
-        assert config.ots_enabled is True
-        assert config.ots_calendars == "https://cal1,https://cal2"
         # New fields still default
         assert config.constraints_enabled is False
         assert config.constraints_config is None
