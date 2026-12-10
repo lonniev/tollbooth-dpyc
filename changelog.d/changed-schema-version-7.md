@@ -1,1 +1,0 @@
-- Schema preparation is version 7. It no longer creates the `anchors` table. Existing tables are not dropped.
