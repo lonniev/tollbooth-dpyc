@@ -182,11 +182,13 @@ def test_duplicate_pricing_indexes_are_dropped_only_on_a_prefixed_schema():
 
 
 def test_preparation_neither_creates_nor_drops_the_anchors_table():
-    """The retired notarization table is left alone.
+    """Schema prep neither creates nor drops the retired ``anchors`` table.
 
-    Schema prep used to create ``anchors``. It no longer does, and it must
-    not drop the table either: deleting live rows is a separate, reviewed
-    step, not something a redeploy does on its own.
+    OpenTimestamps ledger notarization was removed in 0.139.0, and schema
+    preparation stopped creating ``anchors`` then. The leftover Neon tables
+    were dropped on 2026-12-10. Preparation still must not create the table,
+    and it must not drop tables on its own: that drop was a separate,
+    reviewed step, not something a redeploy does.
     """
     sqls: list[str] = []
     for name, statements in concerns():
