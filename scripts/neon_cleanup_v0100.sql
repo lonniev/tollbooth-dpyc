@@ -16,10 +16,13 @@
 --          operator_pricing_models (Authority's own pricing),
 --          balances (Authority's own ledger),
 --          transactions (Authority's own journal),
---          anchors (Authority's own OTS),
 --          tool_demand (Authority's own surge counters),
 --          credentials, session_bindings
 --   DEAD:  tool_acls (never wired into any server)
+--
+-- anchors (the Authority's own OpenTimestamps ledger notarization)
+-- is not a live table. Ledger notarization was removed in 0.139.0,
+-- and the leftover Neon anchors tables were dropped on 2026-12-10.
 --
 -- Patron data that was once in public.balances / public.transactions
 -- before isolation is now duplicated in op_* schemas. Those rows
