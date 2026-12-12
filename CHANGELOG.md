@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.140.0] — 2026-12-12
+
+### Added
+
+- Kind-1059 gift wraps for Allow Access challenges (`request_npub_proof`, `request_peer_grant`, and `request_signature`, all through `send_approval_request`) carry the outer tag `["t", "dpyc-approval"]` beside the recipient `p` tag. A watch subscribes `{kinds: [1059], "#p": [<patron pubkeys>], "#t": ["dpyc-approval"]}` and alerts only for those wraps. The gift-wrap builder takes optional `outer_tags` (default none), so an ordinary DM's wrap keeps `p` and `expiration` only.
+
 ## [0.139.0] — 2026-12-10
 
 ### Changed
