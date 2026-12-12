@@ -444,6 +444,8 @@ async def test_request_sends_challenge_and_returns_token(patron):
     assert rt._courier.open_channel.await_args.kwargs["bound_to"] == HOLDER
     # on that holder's own channel, apart from any other holder's request
     assert rt._courier.open_channel.await_args.kwargs["channel"] == _proof_channel(HOLDER)
+    # the kind-1059 wrap is marked so a watch can filter Allow Access only
+    assert rt._courier.open_channel.await_args.kwargs["outer_tags"] == [["t", "dpyc-approval"]]
 
 
 @pytest.mark.asyncio

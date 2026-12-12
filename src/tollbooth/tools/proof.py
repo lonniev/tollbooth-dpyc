@@ -36,6 +36,11 @@ logger = logging.getLogger(__name__)
 # Channel state is keyed by this raw service (matching open_channel and
 # _resolve_pinned_record), never a resolved credential template.
 PROOF_SERVICE = "npub_ownership"
+# Relay-visible marker on an Allow Access challenge's kind-1059 gift wrap.
+# tollbooth-watchifier subscribes
+# {kinds: [1059], "#p": [<patron pubkeys>], "#t": ["dpyc-approval"]}
+# and alerts only for wraps that carry it. An ordinary DM omits the tag.
+APPROVAL_GIFT_WRAP_TAG = "dpyc-approval"
 # The approval a patron gives to let a peer npub read their account and pay for
 # them (tools/peer.py). It rides the same signed-reply machinery as the proof.
 PEER_SERVICE = "peer_grant"
@@ -345,6 +350,10 @@ async def send_approval_request(
     channels, opens the channel bound to *holder* (only it may collect the
     reply), and returns the nonce and rendezvous relay. *label* and
     *receive_tool* word the result.
+
+    The kind-1059 gift wrap carries ``["t", "dpyc-approval"]`` beside the
+    recipient ``p`` tag, so a relay filter can see an Allow Access challenge
+    without decrypting it. An ordinary DM does not.
     """
     state = f"{service}#{channel}"
     # A request still open on this channel is answered, not replaced:
@@ -409,6 +418,7 @@ async def send_approval_request(
             channel=channel,
             peer_npub=peer_npub,
             asking_patron=asking_patron,
+            outer_tags=[["t", APPROVAL_GIFT_WRAP_TAG]],
         )
         if not result.get("success"):
             return result

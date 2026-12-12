@@ -170,6 +170,7 @@ class SecureCourierService:
         channel: str = "",
         peer_npub: str = "",
         asking_patron: str = "",
+        outer_tags: list[list[str]] | None = None,
     ) -> dict[str, Any]:
         """Open a Secure Courier channel.  Sends welcome DM if *recipient_npub* provided.
 
@@ -188,6 +189,8 @@ class SecureCourierService:
                 let see their account; carried in the form as ``x-peer-npub``.
             asking_patron: For the other way round, the patron who asks the
                 recipient to sponsor them; carried as ``x-patron-npub``.
+            outer_tags: Optional public tags on the kind-1059 gift wrap.
+                An approval challenge passes ``[["t", "dpyc-approval"]]``.
 
         Returns:
             Dict with npub, relays, template instructions, and freshness window.
@@ -196,6 +199,7 @@ class SecureCourierService:
             service, greeting=greeting, recipient_npub=recipient_npub,
             reason=reason, origin=origin, verify_at=verify_at, bound_to=bound_to,
             channel=channel, peer_npub=peer_npub, asking_patron=asking_patron,
+            outer_tags=outer_tags,
         )
 
     async def receive(

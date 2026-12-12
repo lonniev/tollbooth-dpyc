@@ -453,6 +453,7 @@ async def test_a_patron_asks_a_peer_to_sponsor_them(setup, monkeypatch):
     assert kw["recipient_npub"] == peer and kw["bound_to"] == patron
     assert kw["channel"] == _pair_channel(patron)
     assert kw["asking_patron"] == patron and kw["peer_npub"] == ""
+    assert kw["outer_tags"] == [["t", "dpyc-approval"]]
     assert "asks you to sponsor them" in kw["greeting"]
 
 
