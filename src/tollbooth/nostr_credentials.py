@@ -704,6 +704,7 @@ class NostrCredentialExchange:
         extra_tags: list[list[str]] | None = None,
         rumor_tags: list[list[str]] | None = None,
         expires_in: int = OTHER_DM_EXPIRES_IN,
+        outer_tags: list[list[str]] | None = None,
     ) -> bool:
         """Send a DM via both NIP-17 gift wrap and NIP-04 legacy.
 
@@ -727,8 +728,7 @@ class NostrCredentialExchange:
             extra_tags: Optional public tags appended to the NIP-04 (kind 4)
                 event only — that leg is signed by the operator's identity
                 key and is therefore author-queryable for relay-as-cache
-                dedup (see ``has_recent_tagged_dm``). The gift-wrap leg is
-                signed by an ephemeral key and intentionally untagged.
+                dedup (see ``has_recent_tagged_dm``).
             rumor_tags: Optional private tags for the NIP-17 leg's kind 14
                 rumor (a courier request's ``form`` and ``attestation``).
                 They are encrypted with the message. The NIP-04 leg cannot
@@ -738,6 +738,12 @@ class NostrCredentialExchange:
                 (``OTHER_DM_EXPIRES_IN``); a courier request passes
                 ``DM_EXPIRES_IN`` (an hour), and a message a human may not read
                 at once (an operator's plea) asks for longer.
+            outer_tags: Optional public tags on the kind-1059 gift wrap, after
+                its ``p`` and ``expiration`` tags. The wrap is signed by an
+                ephemeral key, so these are relay-visible metadata and not an
+                author query. An Allow Access challenge passes
+                ``[["t", "dpyc-approval"]]``. When omitted, the wrap carries
+                only ``p`` and ``expiration``.
         """
         if (
             isinstance(expires_in, bool) or not isinstance(expires_in, int)
@@ -763,6 +769,7 @@ class NostrCredentialExchange:
             self._privkey_hex, self._pubkey_hex, recipient_npub, recipient_hex,
             message_text, target_relay=target_relay,
             rumor_tags=rumor_tags, extra_tags=extra_tags, expires_in=expires_in,
+            outer_tags=outer_tags,
         )
 
     def _send_dm_as(
@@ -774,6 +781,7 @@ class NostrCredentialExchange:
         target_relay: str | None = None,
         rumor_tags: list[list[str]] | None = None,
         expires_in: int = OTHER_DM_EXPIRES_IN,
+        outer_tags: list[list[str]] | None = None,
     ) -> bool:
         """Send a DM using an explicit sender key instead of the operator key.
 
@@ -787,6 +795,7 @@ class NostrCredentialExchange:
             message_text: Plaintext message to encrypt and send.
             target_relay: If set, publish only to this single relay
                 (used by the rendezvous-pinned open_channel path).
+            outer_tags: Same as ``send_dm``: public tags on the kind-1059 wrap.
 
         Returns whether the gift wrap landed.
         """
@@ -807,6 +816,7 @@ class NostrCredentialExchange:
             sender_key.hex(), sender_key.public_key.hex(), recipient_npub,
             recipient_hex, message_text, target_relay=target_relay,
             rumor_tags=rumor_tags, expires_in=expires_in,
+            outer_tags=outer_tags,
         )
 
     # A relay that drops one gift wrap usually takes the next: a rebuilt wrap
@@ -836,6 +846,7 @@ class NostrCredentialExchange:
         rumor_tags: list[list[str]] | None = None,
         extra_tags: list[list[str]] | None = None,
         expires_in: int = OTHER_DM_EXPIRES_IN,
+        outer_tags: list[list[str]] | None = None,
     ) -> bool:
         """Send the NIP-17 gift wrap, then the NIP-04 copy.
 
@@ -857,6 +868,7 @@ class NostrCredentialExchange:
                     sender_privkey_hex, sender_pubkey_hex,
                     recipient_hex, message_text, rumor_tags,
                     expires_in=expires_in,
+                    outer_tags=outer_tags,
                 )
                 nip17_ok, detail = self._publish_event(message, target_relay)
             except Exception as exc:  # noqa: BLE001
@@ -898,6 +910,8 @@ class NostrCredentialExchange:
     def _build_gift_wrap(
         self, recipient_hex: str, message_text: str,
         rumor_tags: list[list[str]] | None = None,
+        *,
+        outer_tags: list[list[str]] | None = None,
     ) -> str:
         """Build a NIP-17 gift-wrapped DM (kind 1059 → 13 → 14).
 
@@ -906,7 +920,7 @@ class NostrCredentialExchange:
         """
         return self._build_gift_wrap_with(
             self._privkey_hex, self._pubkey_hex, recipient_hex, message_text,
-            rumor_tags,
+            rumor_tags, outer_tags=outer_tags,
         )
 
     def _build_gift_wrap_with(
@@ -918,11 +932,17 @@ class NostrCredentialExchange:
         rumor_tags: list[list[str]] | None = None,
         *,
         expires_in: int = OTHER_DM_EXPIRES_IN,
+        outer_tags: list[list[str]] | None = None,
     ) -> str:
         """Build a NIP-17 gift-wrapped DM with explicit sender keys.
 
         *rumor_tags* are added to the kind 14 rumor after its ``p`` tag. They
         are encrypted with the content, so only the recipient sees them.
+
+        *outer_tags* are public tags on the kind-1059 wrap, after ``p`` and
+        ``expiration``. They default to none, so an existing caller keeps a
+        wrap whose only tags are those two. An Allow Access challenge passes
+        ``[["t", "dpyc-approval"]]``.
 
         Returns the Nostr protocol message (``["EVENT", {...}]``) ready
         for relay publishing.
@@ -956,13 +976,16 @@ class NostrCredentialExchange:
             json.dumps(seal.to_dict()), ephemeral_sk.hex(), recipient_hex,
         )
         expiry = str(int(time.time()) + expires_in)  # NIP-40 auto-delete
+        wrap_tags: list[list[str]] = [
+            ["p", recipient_hex],  # p-tag for relay routing
+            ["expiration", expiry],  # NIP-40 auto-delete
+        ]
+        if outer_tags:
+            wrap_tags.extend(outer_tags)
         wrap = Event(
             kind=_KIND_GIFT_WRAP,
             content=wrap_content,
-            tags=[
-                ["p", recipient_hex],  # p-tag for relay routing
-                ["expiration", expiry],  # NIP-40 auto-delete
-            ],
+            tags=wrap_tags,
             pubkey=ephemeral_sk.public_key.hex(),
             created_at=int(time.time()),
         )
@@ -1260,6 +1283,7 @@ class NostrCredentialExchange:
         channel: str = "",
         peer_npub: str = "",
         asking_patron: str = "",
+        outer_tags: list[list[str]] | None = None,
     ) -> dict[str, Any]:
         """Open a credential delivery channel for a service.
 
@@ -1287,6 +1311,9 @@ class NostrCredentialExchange:
                 that same string to ``seconds_until_reopen``,
                 ``_resolve_pinned_record`` and ``close_channel``. Empty means
                 one channel per ``(recipient_npub, service)``.
+            outer_tags: Optional public tags on the kind-1059 gift wrap.
+                ``send_approval_request`` passes ``[["t", "dpyc-approval"]]``.
+                An ordinary channel leaves this unset.
 
         Returns:
             Dict with npub, relays, template instructions, and freshness window.
@@ -1511,6 +1538,7 @@ class NostrCredentialExchange:
                             target_relay=candidate_relay,
                             rumor_tags=form_tags,
                             expires_in=DM_EXPIRES_IN,
+                            outer_tags=outer_tags,
                         )
                     else:
                         form_delivered = self.send_dm(
@@ -1518,6 +1546,7 @@ class NostrCredentialExchange:
                             target_relay=candidate_relay,
                             rumor_tags=form_tags,
                             expires_in=DM_EXPIRES_IN,
+                            outer_tags=outer_tags,
                         )
                     committed_relay = candidate_relay
                     break
