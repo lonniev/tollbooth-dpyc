@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.141.0] — 2026-12-24
+
+### Added
+
+- Optional `[telemetry]` extra records request-driven OpenTelemetry metrics in process: paid-tool calls, duration, sats debited and debit denials; per-minute and hourly demand; LLM token usage and duration (`gen_ai.system` from the route); upstream HTTP duration by host; Neon query duration; async-job runs and duration; and process CPU, RSS, and start time. `service_status` publishes `telemetry_version` 1 and a compact `telemetry` snapshot. Hooks no-op when the extra is absent. An OTLP push runs only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and only on that same request-driven collect.
+
+- Shared Neon SQL-over-HTTP client at `tollbooth.neon_http` (`NeonHttp` with `get_client` / `execute` / `ensure_schema`, plus the historical `_`-prefixed aliases). Community utilities (shortlinks, oauth2-collector) import it instead of duplicating the httpx + Neon HTTP boilerplate.
+
 ## [0.140.0] — 2026-12-12
 
 ### Added
