@@ -161,6 +161,24 @@ class TestBTCPayClientRequests:
             "GET", "/stores/s1/invoices/inv-3", json=None
         )
 
+    @pytest.mark.asyncio
+    async def test_list_invoices_walks_skip_take_pages(self) -> None:
+        client = BTCPayClient("https://x.com", "k", "s1")
+        pages = [
+            [{"id": "a"}, {"id": "b"}],
+            [{"id": "c"}],
+        ]
+        client._client.request = AsyncMock(side_effect=lambda *a, **k: _mock_response(
+            200, pages[0] if (k.get("params") or {}).get("skip", 0) == 0 else pages[1],
+        ))
+        result = await client.list_invoices(status="Settled", take=2)
+        assert [row["id"] for row in result] == ["a", "b", "c"]
+        assert client._client.request.await_count == 2
+        first_params = client._client.request.await_args_list[0].kwargs["params"]
+        assert first_params["status"] == "Settled"
+        assert first_params["take"] == 2
+        second_params = client._client.request.await_args_list[1].kwargs["params"]
+        assert second_params["skip"] == 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

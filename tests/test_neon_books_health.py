@@ -306,6 +306,50 @@ async def test_breadcrumb_names_fields_when_guess_misses():
 
 
 @pytest.mark.asyncio
+async def test_projects_list_follows_neon_cursor():
+    """A full first page continues with pagination.cursor; a short page stops."""
+    page1 = {
+        "projects": [{"id": f"p{i}", "name": f"n{i}"} for i in range(400)],
+        "pagination": {"cursor": "next-1"},
+    }
+    page2 = {
+        "projects": [{"id": "p400", "name": "last"}],
+        "pagination": {"cursor": "next-1"},
+    }
+
+    def _get(url, **kwargs):
+        r = MagicMock()
+        r.is_error = False
+        if "consumption_history" in url:
+            r.is_error = True
+            r.status_code = 403
+            r.text = "Scale plans and above."
+            return r
+        params = kwargs.get("params") or {}
+        r.json = MagicMock(return_value=page2 if params.get("cursor") else page1)
+        return r
+
+    http = AsyncMock()
+    http.get = AsyncMock(side_effect=_get)
+    http.__aenter__ = AsyncMock(return_value=http)
+    http.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("httpx.AsyncClient", return_value=http):
+        client = NeonAdminClient("neon_api_key_xxx", org_id="org-1")
+        usage = await client.project_usage()
+
+    assert len(usage) == 401
+    cursors = [
+        (c.kwargs.get("params") or {}).get("cursor")
+        for c in http.get.await_args_list
+        if "/projects" in c.args[0] and "consumption_history" not in c.args[0]
+        and "/endpoints" not in c.args[0]
+    ]
+    assert None in cursors or "" in cursors or cursors[0] in (None, "")
+    assert "next-1" in cursors
+
+
+@pytest.mark.asyncio
 async def test_own_db_host_narrows_to_one_project():
     """Given the Authority's DSN host, only the project whose endpoint matches is
     returned — the other projects the org key can see are dropped."""

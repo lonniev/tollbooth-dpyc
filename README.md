@@ -367,6 +367,7 @@ That's the entire Authority `server.py`. Everything below is wheel-provided.
 | `repair_operator_schema` | Free (owner) | Reassign all table ownership in an operator's tenant schema to its own role |
 | `list_neon_alerts` | Free (owner) | Owner queue — operators that reported a Neon-402 (persistence store locked) |
 | `network_persistence_health` | Free (owner) | Proactive per-project Neon quota posture + reactive alerts |
+| `network_vendor_spend` | Free (owner) | Daily burn, idle floor, and patron revenue across fleet vendors |
 
 Operators join only by adoption: the operator calls its own `request_adoption`, signed with its key, and the owner approves it in the queue. There is no one-step registration. Each request proves one npub, so anything needing both parties is a request and an approval ([docs/deferred-operator-adoption.md](docs/deferred-operator-adoption.md)). Owner tools take a request that proves the Authority's own npub.
 
@@ -388,6 +389,7 @@ Three more were added as the Authority took on adoption and Neon-quota stewardsh
 - `operator_requests` — durable queue of operator requests (adoptions and registry updates)
 - `neon_admin` — Neon control-plane client for the proactive compute/storage-quota watch
 - `neon_alert_store` — durable store for operator Neon-402 quota alerts
+- `vendor_spend` — owner snapshot of fleet vendor burn (`network_vendor_spend`)
 
 Each runtime singleton (signer, replay tracker, settings, onboarding state) is lazy-initialized on first tool call; Authority MCPs are one-per-process so module-level state is effectively per-Authority.
 

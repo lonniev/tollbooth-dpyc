@@ -185,34 +185,12 @@ class NeonAdminClient:
         """
         import httpx
 
-        params: dict[str, str] = {"limit": "400"}
-        if self._org_id:
-            params["org_id"] = self._org_id
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Accept": "application/json",
         }
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(
-                f"{self._base_url}/projects", params=params, headers=headers
-            )
-            if resp.is_error:
-                # Surface Neon's OWN message, not just the bare status line. The most
-                # common 400 on an org-scoped key is a missing org_id — /projects needs
-                # it for organization keys — so front-load that actionable hint.
-                hint = (
-                    " (an org-scoped Neon key needs neon_org_id — deliver it via Secure "
-                    "Courier alongside neon_api_key)"
-                    if resp.status_code == 400 and not self._org_id
-                    else ""
-                )
-                raise RuntimeError(
-                    f"Neon /projects {resp.status_code}{hint}: {resp.text[:200].strip()}"
-                )
-            data = resp.json()
-
-            projects = data.get("projects") if isinstance(data, dict) else None
-            projects = projects or []
+            projects = await self._list_projects(client, headers)
             # Per-project COMPUTE-HOUR consumption lives in Neon's consumption_history
             # endpoint — a Scale-plan feature. On Free it 403s, and used_pct/status
             # stay "unknown"; last_usage_note explains why. Best-effort either way.
@@ -346,36 +324,21 @@ class NeonAdminClient:
             # which is what quota_reset_at reflects. Day-granular buckets from the
             # 1st to now sum to month-to-date (≤ 31 buckets/project, under limit).
             start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            params: dict[str, str] = {
-                "from": start.isoformat().replace("+00:00", "Z"),
-                "to": now.isoformat().replace("+00:00", "Z"),
-                "granularity": "daily",
-                "limit": "100",
-            }
-            if self._org_id:
-                params["org_id"] = self._org_id
-            resp = await client.get(
-                f"{self._base_url}/consumption_history/projects",
-                params=params,
-                headers=headers,
-            )
-            if resp.is_error:
-                msg = resp.text[:180].strip()
-                logger.info("Neon consumption_history %s: %s", resp.status_code, msg)
-                hint = ""
-                if resp.status_code in (401, 403):
-                    hint = (
-                        " — the Neon key may lack consumption-metrics scope, or the"
-                        " plan doesn't expose per-project consumption"
-                    )
-                return {}, f"consumption_history {resp.status_code}{hint}: {msg}"
-            data = resp.json()
+            rows = await self._consumption_history_pages(client, headers, start, now)
+        except _ConsumptionHTTPError as exc:
+            logger.info("Neon consumption_history %s: %s", exc.status_code, exc.message)
+            hint = ""
+            if exc.status_code in (401, 403):
+                hint = (
+                    " — the Neon key may lack consumption-metrics scope, or the"
+                    " plan doesn't expose per-project consumption"
+                )
+            return {}, f"consumption_history {exc.status_code}{hint}: {exc.message}"
         except Exception as exc:  # noqa: BLE001 — best-effort probe; must never raise
             logger.info("Neon consumption_history read failed: %s", exc)
             return {}, f"consumption_history read error: {str(exc)[:160]}"
 
         out: dict[str, int] = {}
-        rows = (data.get("projects") if isinstance(data, dict) else None) or []
         for proj in rows:
             if not isinstance(proj, dict):
                 continue
@@ -402,3 +365,110 @@ class NeonAdminClient:
                 f"period ({len(rows)} project entries, none with usage)"
             )
         return out, ""
+
+    async def _list_projects(
+        self, client: Any, headers: dict[str, str]
+    ) -> list[Any]:
+        """Walk ``GET /projects`` with Neon cursor pagination (limit 1–400).
+
+        Neon returns ``pagination.cursor`` even on the last page, so paging
+        stops when a page is empty or shorter than ``limit``.
+        """
+        limit = 400
+        projects: list[Any] = []
+        cursor = ""
+        seen: set[str] = set()
+        while True:
+            params: dict[str, str] = {"limit": str(limit)}
+            if self._org_id:
+                params["org_id"] = self._org_id
+            if cursor:
+                params["cursor"] = cursor
+            resp = await client.get(
+                f"{self._base_url}/projects", params=params, headers=headers
+            )
+            if resp.is_error:
+                hint = (
+                    " (an org-scoped Neon key needs neon_org_id — deliver it via Secure "
+                    "Courier alongside neon_api_key)"
+                    if resp.status_code == 400 and not self._org_id
+                    else ""
+                )
+                raise RuntimeError(
+                    f"Neon /projects {resp.status_code}{hint}: {resp.text[:200].strip()}"
+                )
+            data = resp.json()
+            page = data.get("projects") if isinstance(data, dict) else None
+            page = page or []
+            projects.extend(page)
+            next_cursor = ""
+            if isinstance(data, dict):
+                next_cursor = str((data.get("pagination") or {}).get("cursor") or "")
+            if (
+                not page
+                or len(page) < limit
+                or not next_cursor
+                or next_cursor == cursor
+                or next_cursor in seen
+            ):
+                break
+            seen.add(next_cursor)
+            cursor = next_cursor
+        return projects
+
+    async def _consumption_history_pages(
+        self,
+        client: Any,
+        headers: dict[str, str],
+        start: Any,
+        now: Any,
+    ) -> list[Any]:
+        """Walk consumption_history pages. Raises ``_ConsumptionHTTPError`` on HTTP failure."""
+        limit = 100
+        rows: list[Any] = []
+        cursor = ""
+        seen: set[str] = set()
+        while True:
+            params: dict[str, str] = {
+                "from": start.isoformat().replace("+00:00", "Z"),
+                "to": now.isoformat().replace("+00:00", "Z"),
+                "granularity": "daily",
+                "limit": str(limit),
+            }
+            if self._org_id:
+                params["org_id"] = self._org_id
+            if cursor:
+                params["cursor"] = cursor
+            resp = await client.get(
+                f"{self._base_url}/consumption_history/projects",
+                params=params,
+                headers=headers,
+            )
+            if resp.is_error:
+                raise _ConsumptionHTTPError(resp.status_code, resp.text[:180].strip())
+            data = resp.json()
+            page = (data.get("projects") if isinstance(data, dict) else None) or []
+            rows.extend(page)
+            next_cursor = ""
+            if isinstance(data, dict):
+                next_cursor = str((data.get("pagination") or {}).get("cursor") or "")
+            if (
+                not page
+                or len(page) < limit
+                or not next_cursor
+                or next_cursor == cursor
+                or next_cursor in seen
+            ):
+                break
+            seen.add(next_cursor)
+            cursor = next_cursor
+        return rows
+
+
+class _ConsumptionHTTPError(Exception):
+    """HTTP failure from consumption_history, kept off the public client API."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
