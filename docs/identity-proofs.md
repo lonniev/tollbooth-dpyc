@@ -3,7 +3,7 @@
 How a DPYC service knows which npub a request acts for: what the design is for, how it
 works, and how to use it as an agent, a web page, a keyed program or an operator.
 
-Current as of `tollbooth-dpyc` 0.104.1. The code is the authority:
+Current as of `tollbooth-dpyc` 0.141.0. The code is the authority:
 `holder_auth.py`, `vaults/holder_store.py`, `tools/proof.py`, `identity_proof.py`,
 `identity_credential.py`, `proven_npub.py`.
 
@@ -35,17 +35,19 @@ whether the request may act for that npub:
 
 | Header | Who uses it | What proves the npub |
 |---|---|---|
-| `Nostr <base64 kind-27235 event>` | a caller holding the nsec: an operator calling its Authority, an agent with a keyring, Pricing Studio | the signature on this one request |
+| `Nostr <base64 kind-27235 event>`, or `Bearer nostr.<same>` for a client that sends only Bearer | a caller holding the nsec: an operator calling its Authority, an agent with a keyring, Pricing Studio | the signature on this one request |
 | `Bearer dpyc_ha_…` | a caller holding no key: an AI assistant, a web page, a headless worker | a grant the patron's DM reply put in this connection's wallet |
-| anything else, or none | anyone | nothing: the request is anonymous; free tools answer, paid tools return `proof_required` |
+| any other bearer, e.g. `Bearer anonymous` | anyone | nothing: the request is anonymous; free tools answer, paid tools return `proof_required` |
+| no `Authorization` header | anyone | nothing: FastMCP answers 401, whose `WWW-Authenticate` names the OAuth metadata |
 
 ### 2.1 Signed request (NIP-98)
 
 The caller signs each HTTP request with the npub's key: a kind-27235 event whose tags name
 the URL (`u`), the `method`, the SHA-256 of the body (`payload`) and a random `nonce`. The
-service checks the Schnorr signature, the method, the path and the body hash, and accepts
-the event within 60 seconds, once. The signature authorizes that request and its exact
-arguments. Nothing is stored and nothing expires later.
+header is `Authorization: Nostr <base64 event>`, or `Bearer nostr.<same>` for a client that
+sends only Bearer. The service checks the Schnorr signature, the method, the path and the
+body hash, and accepts the event within 60 seconds, once. The signature authorizes that
+request and its exact arguments. Nothing is stored and nothing expires later.
 
 ### 2.2 Holder connection (OAuth 2.1)
 
@@ -77,10 +79,14 @@ never shown to the client. Both tokens resolve to it.
 **Proving an npub into the wallet** (the Secure Courier exchange):
 
 1. `request_npub_proof(patron_npub, reason?, verify_at?)` sends the patron a DM and returns
-   a one-time `nonce`. The challenge is bound to this holder.
+   a one-time `nonce`. The challenge is bound to this holder. `patron_npub` may be a
+   bech32 npub or a NIP-05 address (`name@domain`); the service resolves the latter first.
+   The challenge stays claimable for one hour.
 2. The patron reads the DM in their own Nostr client and replies. The reply carries the
    nonce and may say how long the permission lasts, e.g. `cache_duration = @@@7 days@@@`
-   (`2h`, `1d`, `two weeks`, `unlimited` all parse). The patron's key signs the reply.
+   (`2h`, `1d`, `two weeks`, `unlimited` all parse). An empty or unreadable duration
+   defaults to 2 hours; `unlimited` and anything above the cap become 90 days. The
+   patron's key signs the reply.
 3. `receive_npub_proof(patron_npub, nonce)` finds that reply on the pinned relay, verifies
    the patron's signature, mints a grant and puts it in this holder's wallet. The reply to
    the caller says the npub is held and until when. It carries no grant.
@@ -135,11 +141,12 @@ Two clocks run independently:
 | Access token | 1 hour | the client refreshes; FastMCP answers 401 to prompt it |
 | Refresh token | 30 days, single use | replaced by a new one on every refresh |
 | Holder id | as long as the client keeps refreshing | the client revokes it (`/revoke`), or a spent refresh token is presented: either forgets the holder, its tokens and its wallet |
-| Grant for an npub | the patron's choice: default 2 hours, at most 30 days | calls for that npub return a proof error; the connection stays live |
+| Grant for an npub | the patron's choice: default 2 hours, at most 90 days | calls for that npub return a proof error; the connection stays live |
+| Courier challenge | 1 hour | `receive_npub_proof` finds no reply; `request_npub_proof` starts a fresh exchange |
 
 So the access token is a short-lived, renewable handle on one persistent connection, while
-each npub's permission lasts exactly as long as its patron said. A lapsed grant needs only a
-new DM exchange on the same connection.
+each npub's permission lasts as long as its patron said, clamped to the 90-day cap. A lapsed
+grant needs only a new DM exchange on the same connection.
 
 ## 6. Actions with more than one party
 
@@ -172,7 +179,7 @@ requests. Implemented examples:
 
 ### An AI agent (keyless)
 
-1. Ask the patron for their npub. Never ask for an nsec.
+1. Ask the patron for their npub, or a NIP-05 address. Never ask for an nsec.
 2. `check_proof_status(patron_npub)`. If `valid`, go to step 5.
 3. `request_npub_proof(patron_npub)`. Tell the patron to reply to the DM from their Nostr
    client, and name a duration if they want one. Then **wait** for them to say they replied.
