@@ -105,6 +105,45 @@ OPERATOR_CREDENTIAL_TEMPLATE = CredentialTemplate(
             description="Neon organization id that scopes the project listing for the "
                         "proactive compute-quota watch. Pairs with neon_api_key.",
         ),
+        # Optional vendor-spend secrets. Deliver via Secure Courier onto THIS
+        # Authority (read-only scopes). Never paste them on the iPad, and never
+        # put them in env. A missing key makes that vendor configured=false.
+        "horizon_monthly_plan_usd": FieldSpec(
+            required=False, sensitive=False,
+            description="Prefect Horizon monthly plan price in USD. Optional vault "
+                        "override of HORIZON_MONTHLY_PLAN_USD. Unset or 0 leaves "
+                        "Horizon unconfigured on network_vendor_spend.",
+        ),
+        "openrouter_api_key": FieldSpec(
+            required=False, sensitive=True,
+            description="Read-only OpenRouter API key for GET /api/v1/key and "
+                        "/api/v1/credits. Optional — absent it, OpenRouter is "
+                        "not_configured on network_vendor_spend.",
+        ),
+        "anthropic_admin_api_key": FieldSpec(
+            required=False, sensitive=True,
+            description="Read-only Anthropic Admin API key for organization usage "
+                        "and cost reports. Optional.",
+        ),
+        "cloudflare_api_token": FieldSpec(
+            required=False, sensitive=True,
+            description="Read-only Cloudflare API token with Account Analytics Read. "
+                        "Pairs with cloudflare_account_id. Optional.",
+        ),
+        "cloudflare_account_id": FieldSpec(
+            required=False, sensitive=False,
+            description="Cloudflare account id for Workers GraphQL analytics. "
+                        "Pairs with cloudflare_api_token.",
+        ),
+        "modal_token_id": FieldSpec(
+            required=False, sensitive=False,
+            description="Modal workspace token id for read-only billing reports. "
+                        "Pairs with modal_token_secret. Optional.",
+        ),
+        "modal_token_secret": FieldSpec(
+            required=False, sensitive=True,
+            description="Modal workspace token secret for read-only billing reports.",
+        ),
     },
 )
 
@@ -137,6 +176,7 @@ REPAIR_OPERATOR_SCHEMA_UUID   = "b626ee48-dcd7-5ef2-93dd-0be12364acbb"
 RECEIVE_NEON_402_ALERT_UUID   = "bdb94fb1-454a-5804-8885-42ba93f1446d"
 LIST_NEON_ALERTS_UUID         = "b8079cbd-bc1e-579c-86fa-897a0a0641bd"
 NETWORK_PERSISTENCE_HEALTH_UUID     = "07706702-fac9-50d0-b69d-d706a71b9101"
+NETWORK_VENDOR_SPEND_UUID           = "276484f0-0118-5bda-aaf9-31b116a28ef4"
 # Bootstrap config propagation — the weekly foreground audit
 AUDIT_BOOTSTRAP_CONFIGS_UUID  = "4fde55a7-fbe3-533c-a338-1e7a58482712"
 
@@ -291,6 +331,14 @@ AUTHORITY_DOMAIN_TOOLS: list[ToolIdentity] = [
         title="Network persistence health",
         behavior=READS_REMOTE,
         intent="Owner view: proactive per-project Neon compute-quota posture + reactive alerts.",
+    ),
+    ToolIdentity(
+        tool_id=NETWORK_VENDOR_SPEND_UUID,
+        capability="network_vendor_spend",
+        category="restricted",
+        title="Network vendor spend",
+        behavior=READS_REMOTE,
+        intent="Owner view: daily burn, idle floor, and patron revenue across fleet vendors.",
     ),
     ToolIdentity(
         tool_id=AUDIT_BOOTSTRAP_CONFIGS_UUID,
@@ -1540,6 +1588,65 @@ def register_authority_tools(
             "operator_alert_count": len(operator_alerts),
             "neon_api": neon_api,
         }
+
+    @tool
+    async def network_vendor_spend(
+        force_refresh: Annotated[
+            bool,
+            Field(description="When true, skip the hourly snapshot cache and refetch every vendor."),
+        ] = False,
+    ) -> dict[str, Any]:
+        """Owner view: daily burn across Horizon, Neon, Cloudflare, OpenRouter,
+        Anthropic, Modal, and BTCPay.
+
+        Restricted to the Authority owner. Returns ``vendor_spend_version: 1``
+        with a summary and one row per vendor. A missing key is
+        ``configured: false`` on that vendor; one vendor's error stays on that
+        vendor. The snapshot is cached in process memory (TTL from
+        ``vendor_spend_cache_ttl_seconds``, default 3600) and refreshed on the
+        next request when stale. ``force_refresh`` skips the cache.
+
+        Vendor secrets are OPTIONAL and courier-delivered into this Authority's
+        vault (read-only scopes). They never belong on the iPad. Neon reuses
+        the same ``neon_api_key`` / ``neon_org_id`` as
+        ``network_persistence_health``. BTCPay reuses the cashier credentials
+        and needs ``btcpay.store.canviewinvoices`` to list settled invoices.
+        """
+        err = await _require_owner(runtime)
+        if err:
+            return err
+
+        creds: dict[str, str] = {}
+        try:
+            creds, situation = await runtime._load_vault_creds(
+                OPERATOR_CREDENTIAL_TEMPLATE.service,
+            )
+            if situation:
+                logger.info(
+                    "Could not read vendor-spend secrets from vault: %s", situation,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Could not load vendor-spend secrets from vault: %s", exc)
+
+        from tollbooth.authority.vendor_spend import collect_vendor_spend
+
+        s = _get_settings()
+        try:
+            return await collect_vendor_spend(
+                creds=creds or {},
+                cache_ttl_seconds=s.vendor_spend_cache_ttl_seconds,
+                force_refresh=force_refresh,
+                horizon_monthly_plan_usd=s.horizon_monthly_plan_usd,
+                neon_compute_usd_per_cu_hour=s.neon_compute_usd_per_cu_hour,
+                neon_storage_usd_per_gb_month=s.neon_storage_usd_per_gb_month,
+                cloudflare_workers_monthly_usd=s.cloudflare_workers_monthly_usd,
+                cloudflare_request_usd_per_million=s.cloudflare_request_usd_per_million,
+                cloudflare_cpu_ms_usd_per_million=s.cloudflare_cpu_ms_usd_per_million,
+                btc_usd=s.btc_usd,
+            )
+        except Exception as exc:  # noqa: BLE001 — the owner still gets a structured answer
+            logger.info("network_vendor_spend failed: %s", exc)
+            return {"success": False, "error": f"Vendor spend read failed: {str(exc)[:200]}"}
 
     @tool
     async def approve_operator_request(

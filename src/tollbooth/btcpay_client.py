@@ -73,6 +73,13 @@ def _checked_invoice_id(invoice_id: str) -> str:
     return invoice_id
 
 
+def _unix_seconds(value: Any) -> int:
+    """BTCPay invoice date filters are unix seconds."""
+    if hasattr(value, "timestamp"):
+        return int(value.timestamp())
+    return int(value)
+
+
 # ---------------------------------------------------------------------------
 # Sats → BTC conversion
 # ---------------------------------------------------------------------------
@@ -136,10 +143,14 @@ class BTCPayClient:
         method: str,
         endpoint: str,
         json_data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
     ) -> Any:
         """Send a request and map errors to the BTCPay exception hierarchy."""
         try:
-            response = await self._client.request(method, endpoint, json=json_data)
+            kwargs: dict[str, Any] = {"json": json_data}
+            if params:
+                kwargs["params"] = params
+            response = await self._client.request(method, endpoint, **kwargs)
         except httpx.ConnectError as exc:
             raise BTCPayConnectionError(str(exc)) from exc
         except httpx.TimeoutException as exc:
@@ -181,6 +192,47 @@ class BTCPayClient:
         return await self._request(
             "POST", f"/stores/{self._store_id}/invoices", json_data=payload
         )
+
+    async def list_invoices(
+        self,
+        *,
+        status: str | None = None,
+        start_date: Any = None,
+        end_date: Any = None,
+        take: int = 50,
+    ) -> list[dict[str, Any]]:
+        """GET /stores/{storeId}/invoices — walk skip/take pages.
+
+        BTCPay paginates with ``skip`` and ``take``. This follows every page
+        until a short page, so a 30-day settled-invoice window is complete
+        without a separate "fetch all" tool. ``start_date`` / ``end_date``
+        accept unix seconds or a timezone-aware datetime.
+        """
+        invoices: list[dict[str, Any]] = []
+        skip = 0
+        page_size = max(int(take), 1)
+        while True:
+            params: dict[str, Any] = {"skip": skip, "take": page_size}
+            if status:
+                params["status"] = status
+            if start_date is not None:
+                params["startDate"] = _unix_seconds(start_date)
+            if end_date is not None:
+                params["endDate"] = _unix_seconds(end_date)
+            page = await self._request(
+                "GET",
+                f"/stores/{self._store_id}/invoices",
+                params=params,
+            )
+            if not isinstance(page, list):
+                raise BTCPayValidationError("BTCPay invoice list was not an array.")
+            for item in page:
+                if isinstance(item, dict):
+                    invoices.append(item)
+            if len(page) < page_size:
+                break
+            skip += page_size
+        return invoices
 
     async def get_invoice(self, invoice_id: str) -> dict[str, Any]:
         """GET /stores/{storeId}/invoices/{invoiceId} — invoice details.
