@@ -177,7 +177,10 @@ class NeonHttp:
             raise RuntimeError("Neon HTTP endpoint was not initialized")
 
         body = {"query": query, "params": params or []}
-        resp = await client.post(self._endpoint, json=body)
+        from tollbooth.telemetry import timed_db_operation
+
+        with timed_db_operation():
+            resp = await client.post(self._endpoint, json=body)
 
         if resp.status_code >= 400:
             try:

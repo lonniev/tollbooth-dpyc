@@ -8,7 +8,7 @@ extras the test suite exercises:
 ```bash
 make dev          # uv sync with every extra
 # or directly:
-uv sync --extra dev --extra nostr --extra qr --extra authority --extra x402
+uv sync --extra dev --extra nostr --extra qr --extra authority --extra x402 --extra telemetry
 ```
 
 (`dev` pulls in `pytest`, `pytest-asyncio`, `pytest-cov`, and `mypy`.)

@@ -5,7 +5,7 @@
 # that CI (which installs every extra) will catch. The EXTRAS list below
 # mirrors the CI install exactly.
 
-EXTRAS := --extra dev --extra nostr --extra qr --extra authority --extra x402
+EXTRAS := --extra dev --extra nostr --extra qr --extra authority --extra x402 --extra telemetry
 
 .PHONY: dev test lint type cov all help
 

@@ -1347,6 +1347,27 @@ class OperatorRuntime:
         Every tool that takes an npub requires the connection to prove it
         (``prove_caller``). No proof, no service.
         """
+        outcome = await self._debit_or_deny_gated(
+            tool_id, npub, tool_kwargs=tool_kwargs,
+        )
+        from tollbooth.telemetry import record_debit_denied, record_sats_debited
+
+        if isinstance(outcome, dict):
+            record_debit_denied(tool_id=tool_id, operator=self._slug)
+        elif isinstance(outcome, int) and outcome > 0:
+            # Recorded after a successful mutate, not inside ``_do_debit``:
+            # a losing CAS retries the nested function and would count twice.
+            record_sats_debited(tool_id=tool_id, operator=self._slug, sats=outcome)
+        return outcome
+
+    async def _debit_or_deny_gated(
+        self,
+        tool_id: str,
+        npub: str,
+        *,
+        tool_kwargs: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | int:
+        """Identity → proof → access → pricing → constraints → billing."""
         from tollbooth.constants import ErrorCode
 
         identity = self._tool_registry.get(tool_id)
@@ -3627,6 +3648,9 @@ class OperatorRuntime:
             total = await vault.get_demand(tool_name, self._SUPPLY_TOTAL_KEY)
             if total:
                 result[f"{tool_name}:{self._SUPPLY_TOTAL_KEY}"] = total
+            from tollbooth.telemetry import record_demand_hour
+
+            record_demand_hour(tool_name=tool_name, hourly=hourly)
         except Exception:
             logger.debug("demand read failed; omitting from result", exc_info=True)
         return result
@@ -3635,10 +3659,15 @@ class OperatorRuntime:
         """Count a call of a tool in the current minute's demand window (non-blocking)."""
         import asyncio
 
+        minute_key = _demand_key(datetime.now(UTC))
+        from tollbooth.telemetry import record_demand_increment
+
+        record_demand_increment(tool_name=tool_name, minute_key=minute_key)
+
         async def _increment() -> None:
             try:
                 vault = await self.vault()
-                await vault.increment_demand(tool_name, _demand_key(datetime.now(UTC)))
+                await vault.increment_demand(tool_name, minute_key)
             except Exception:
                 logger.warning(
                     "demand-window increment for %s failed; surge counters may drift",
@@ -3977,12 +4006,17 @@ class OperatorRuntime:
         import asyncio
 
         from tollbooth.async_situation import AsyncJobSituation
+        from tollbooth.telemetry import record_job_duration
+
+        t0 = time.perf_counter()
+        ran = False
         try:
             store = await self.async_job_store()
             while True:
                 job = await store.claim_for_run(claim)
                 if job is None:
                     return  # another container owns it, or it already finished
+                ran = True
                 kind = job["kind"]
                 attempt = job["attempts"]
                 runner = self._job_runners.get(kind)
@@ -4067,6 +4101,9 @@ class OperatorRuntime:
             # Store-level failure (Neon unreachable mid-job). Leave the row
             # as-is — the watchdog reclaims it once max_runtime elapses.
             logger.warning("Async job %s aborted: %s", claim, exc)
+        finally:
+            if ran:
+                record_job_duration(seconds=time.perf_counter() - t0)
 
     async def _fail_and_refund(
         self, store: Any, claim: str, error: Any, job: dict[str, Any],
@@ -4237,87 +4274,103 @@ class OperatorRuntime:
                 npub = kwargs.get("npub", "") or bound.arguments.get("npub", "")
 
                 call_kwargs = dict(bound.arguments)
-                result_or_cost = await rt.debit_or_deny(
-                    tool_id, npub,
-                    tool_kwargs=call_kwargs,
-                )
-                if isinstance(result_or_cost, dict):
-                    return result_or_cost  # denial
+                from tollbooth.telemetry import record_tool_call, record_tool_duration
 
-                # Store the computed cost on the runtime so the body can
-                # read it without recomputing (e.g., certify_credits).
-                rt._last_debit_cost = result_or_cost
-                # And in a CONTEXTVAR, which is per-task rather than per-process.
-                #
-                # The attribute above is one slot on a runtime singleton: with
-                # concurrent callers, two invocations clobber each other's value
-                # before either body reads it. That is survivable for a body
-                # that reads it as its first statement, and not survivable at
-                # all for `rollback_debit`, which runs after the body has
-                # awaited. This is the figure the refund path uses.
-                _CHARGED.set((tool_id, result_or_cost))
-
+                t0 = time.perf_counter()
+                operator = rt._slug
+                outcome_label = "ok"
                 try:
-                    result = await fn(*args, **kwargs)
-                except Exception as exc:
-                    await rt.rollback_debit(
-                        tool_id, npub, tool_kwargs=call_kwargs, charged=result_or_cost,
+                    result_or_cost = await rt.debit_or_deny(
+                        tool_id, npub,
+                        tool_kwargs=call_kwargs,
                     )
-                    if catch_errors:
-                        from tollbooth.constants import ErrorCode as _EC
-                        logger.exception("Tool %s failed", tool_id)
-                        # Map upstream-API auth failures to a friendlier code
-                        # so calling agents can route directly to the OAuth
-                        # refresh flow without parsing prose.
-                        msg = str(exc).lower()
-                        is_upstream_auth = (
-                            _HTTP_401.search(msg) is not None
-                            or "unauthorized" in msg
-                            or "invalid_grant" in msg
-                            or "token expired" in msg
-                            or "token has expired" in msg
-                        )
-                        if is_upstream_auth:
-                            return {
-                                "success": False,
-                                "error_code": _EC.UPSTREAM_AUTH_REFRESH_NEEDED,
-                                "error": (
-                                    "Upstream API authorization needs to be re-granted. "
-                                    "This is routine — your previous grant has been "
-                                    "revoked or has aged out."
-                                ),
-                                "next_steps": [
-                                    "begin_oauth(npub=<patron_npub>)",
-                                    "Open the authorize_url, log in, click Allow",
-                                    "check_oauth_status(npub=<patron_npub>) promptly after Allow",
-                                ],
-                            }
-                        # A ValueError is the operator's deliberate,
-                        # caller-facing signal (unknown key, invalid params,
-                        # lifecycle situation) — surface its message so the
-                        # caller can self-correct, instead of the generic
-                        # "check operator logs" that misreads a caller mistake
-                        # as an operator fault. The debit was already rolled
-                        # back above, so this stays a no-charge outcome. Other
-                        # exception types stay sanitized (no internal leakage).
-                        if isinstance(exc, ValueError):
-                            return {
-                                "success": False,
-                                "error_code": _EC.TOOL_INPUT_INVALID,
-                                "error": str(exc),
-                            }
-                        return {
-                            "success": False,
-                            "error_code": _EC.TOOL_EXECUTION_FAILED,
-                            "error": "Tool execution failed. Check operator logs.",
-                        }
-                    raise
+                    if isinstance(result_or_cost, dict):
+                        outcome_label = "denied"
+                        return result_or_cost  # denial
 
-                rt.fire_and_forget_demand_increment(rt.mcp_name_for(tool_id))
-                rt.fire_and_forget_supply_increment(rt.mcp_name_for(tool_id))
-                if isinstance(result, dict):
-                    result = await rt.inject_low_balance_warning(result, npub)
-                return result
+                    # Store the computed cost on the runtime so the body can
+                    # read it without recomputing (e.g., certify_credits).
+                    rt._last_debit_cost = result_or_cost
+                    # And in a CONTEXTVAR, which is per-task rather than per-process.
+                    #
+                    # The attribute above is one slot on a runtime singleton: with
+                    # concurrent callers, two invocations clobber each other's value
+                    # before either body reads it. That is survivable for a body
+                    # that reads it as its first statement, and not survivable at
+                    # all for `rollback_debit`, which runs after the body has
+                    # awaited. This is the figure the refund path uses.
+                    _CHARGED.set((tool_id, result_or_cost))
+
+                    try:
+                        result = await fn(*args, **kwargs)
+                    except Exception as exc:
+                        outcome_label = "error"
+                        await rt.rollback_debit(
+                            tool_id, npub, tool_kwargs=call_kwargs, charged=result_or_cost,
+                        )
+                        if catch_errors:
+                            from tollbooth.constants import ErrorCode as _EC
+                            logger.exception("Tool %s failed", tool_id)
+                            # Map upstream-API auth failures to a friendlier code
+                            # so calling agents can route directly to the OAuth
+                            # refresh flow without parsing prose.
+                            msg = str(exc).lower()
+                            is_upstream_auth = (
+                                _HTTP_401.search(msg) is not None
+                                or "unauthorized" in msg
+                                or "invalid_grant" in msg
+                                or "token expired" in msg
+                                or "token has expired" in msg
+                            )
+                            if is_upstream_auth:
+                                return {
+                                    "success": False,
+                                    "error_code": _EC.UPSTREAM_AUTH_REFRESH_NEEDED,
+                                    "error": (
+                                        "Upstream API authorization needs to be re-granted. "
+                                        "This is routine — your previous grant has been "
+                                        "revoked or has aged out."
+                                    ),
+                                    "next_steps": [
+                                        "begin_oauth(npub=<patron_npub>)",
+                                        "Open the authorize_url, log in, click Allow",
+                                        "check_oauth_status(npub=<patron_npub>) promptly after Allow",
+                                    ],
+                                }
+                            # A ValueError is the operator's deliberate,
+                            # caller-facing signal (unknown key, invalid params,
+                            # lifecycle situation) — surface its message so the
+                            # caller can self-correct, instead of the generic
+                            # "check operator logs" that misreads a caller mistake
+                            # as an operator fault. The debit was already rolled
+                            # back above, so this stays a no-charge outcome. Other
+                            # exception types stay sanitized (no internal leakage).
+                            if isinstance(exc, ValueError):
+                                return {
+                                    "success": False,
+                                    "error_code": _EC.TOOL_INPUT_INVALID,
+                                    "error": str(exc),
+                                }
+                            return {
+                                "success": False,
+                                "error_code": _EC.TOOL_EXECUTION_FAILED,
+                                "error": "Tool execution failed. Check operator logs.",
+                            }
+                        raise
+
+                    rt.fire_and_forget_demand_increment(rt.mcp_name_for(tool_id))
+                    rt.fire_and_forget_supply_increment(rt.mcp_name_for(tool_id))
+                    if isinstance(result, dict):
+                        result = await rt.inject_low_balance_warning(result, npub)
+                    return result
+                finally:
+                    record_tool_call(
+                        tool_id=tool_id, operator=operator, outcome=outcome_label,
+                    )
+                    record_tool_duration(
+                        tool_id=tool_id, operator=operator,
+                        seconds=time.perf_counter() - t0,
+                    )
 
             wrapper._tool_id = tool_id  # type: ignore[attr-defined]
             # Record function name for MCP name stamping.
@@ -4648,6 +4701,12 @@ def register_standard_tools(
     rt._mcp = mcp
     rt._tool = tool
     rt._mcp_name_cache.clear()  # invalidate any cached names
+
+    # Optional [telemetry] extra: start the in-memory meter and instrument
+    # httpx once per process. A missing extra is a no-op.
+    from tollbooth.telemetry import enabled as _telemetry_enabled
+
+    _telemetry_enabled()
 
     # Connections authenticate as holders: FastMCP reads `auth` when it builds
     # the HTTP app, after module import, so installing it here is in time.

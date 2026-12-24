@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 from typing import Any
 
 import httpx
@@ -67,6 +68,8 @@ async def ask(
     fixed prompt sent again is billed as a cache read. ``purpose`` names the use in
     the log lines, which carry token counts and never the prompt or the key.
     """
+    from tollbooth.telemetry import llm_system_for_endpoint, record_llm
+
     route = resolve_route(api_key=api_key, model=model_for(model))
     req = build_messages_request(
         route, system=system, user=user, max_tokens=max_tokens,
@@ -79,22 +82,41 @@ async def ask(
         req["json"]["system"] = [
             {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}},
         ]
-    async with httpx.AsyncClient(timeout=req["timeout"]) as client:
-        resp = await client.post(req["url"], headers=req["headers"], json=req["json"])
-    if resp.status_code >= 400:
-        try:
-            body: object = resp.json()
-        except ValueError:
-            body = resp.text
-        situation = llm_failure_situation(status=resp.status_code, body=body)
-        logger.warning("%s refused: HTTP %s %s (%s)", purpose, resp.status_code,
-                       situation.error_code, error_message(body)[:200])
-        raise LlmAnswerError(situation.message)
-    data = resp.json()
-    if not isinstance(data, dict):
-        raise LlmAnswerError("The AI provider answered with something unreadable. No fare was charged.")
-    logger.info("%s: %s", purpose, usage_of(data))
-    return data
+    t0 = time.perf_counter()
+    recorded = False
+    try:
+        async with httpx.AsyncClient(timeout=req["timeout"]) as client:
+            resp = await client.post(req["url"], headers=req["headers"], json=req["json"])
+        if resp.status_code >= 400:
+            try:
+                body: object = resp.json()
+            except ValueError:
+                body = resp.text
+            situation = llm_failure_situation(status=resp.status_code, body=body)
+            logger.warning("%s refused: HTTP %s %s (%s)", purpose, resp.status_code,
+                           situation.error_code, error_message(body)[:200])
+            raise LlmAnswerError(situation.message)
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise LlmAnswerError("The AI provider answered with something unreadable. No fare was charged.")
+        usage = usage_of(data)
+        logger.info("%s: %s", purpose, usage)
+        record_llm(
+            system=llm_system_for_endpoint(route.endpoint),
+            duration_s=time.perf_counter() - t0,
+            input_tokens=int(usage["input_tokens"]),
+            output_tokens=int(usage["output_tokens"]),
+            model=str(usage.get("model") or route.model),
+        )
+        recorded = True
+        return data
+    finally:
+        if not recorded:
+            record_llm(
+                system=llm_system_for_endpoint(route.endpoint),
+                duration_s=time.perf_counter() - t0,
+                model=route.model,
+            )
 
 
 def usage_of(data: dict[str, Any]) -> dict[str, Any]:

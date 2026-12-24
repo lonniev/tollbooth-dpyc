@@ -614,7 +614,7 @@ The [DPYC Oracle](https://dpyc-oracle.fastmcp.app/mcp) lists the live network wi
 pip install tollbooth-dpyc[nostr]
 ```
 
-Core dependencies (`httpx`, `pynostr`) handle identity, proofs, and HTTP. The `[nostr]` extra adds `websocket-client` for Nostr relay I/O — required by every real operator since Secure Courier credential delivery, audit publishing, and bootstrap all use relay DMs. The `[x402]` extra adds `x402` + `eth-account` for transparent Coinbase x402 upstream encapsulation.
+Core dependencies (`httpx`, `pynostr`) handle identity, proofs, and HTTP. The `[nostr]` extra adds `websocket-client` for Nostr relay I/O — required by every real operator since Secure Courier credential delivery, audit publishing, and bootstrap all use relay DMs. The `[x402]` extra adds `x402` + `eth-account` for transparent Coinbase x402 upstream encapsulation. The `[telemetry]` extra adds OpenTelemetry metrics collected on demand and published on `service_status`; without it every telemetry hook is a no-op.
 
 ```bash
 # With x402 upstream encapsulation (for operators consuming x402-protected APIs)
@@ -672,7 +672,7 @@ git clone https://github.com/lonniev/tollbooth-dpyc.git
 cd tollbooth-dpyc
 python -m venv venv
 source venv/bin/activate
-pip install -e ".[dev,nostr,qr]"
+pip install -e ".[dev,nostr,qr,telemetry]"
 pytest tests/ -q
 ```
 
