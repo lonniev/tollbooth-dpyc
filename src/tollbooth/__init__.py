@@ -94,6 +94,33 @@ except ImportError:
     AuditedVault = None  # type: ignore[assignment,misc]
 
 try:
+    from tollbooth.nostr_publish import (
+        PublishReport,
+        RelayResult,
+        build_article_event,
+        build_note_event,
+        build_profile_metadata_event,
+        build_relay_list_event,
+        decode_naddr,
+        decode_nevent,
+        encode_naddr,
+        encode_nevent,
+        publish_event,
+    )
+except ImportError:
+    PublishReport = None  # type: ignore[assignment,misc]
+    RelayResult = None  # type: ignore[assignment,misc]
+    build_article_event = None  # type: ignore[assignment,misc]
+    build_note_event = None  # type: ignore[assignment,misc]
+    build_profile_metadata_event = None  # type: ignore[assignment,misc]
+    build_relay_list_event = None  # type: ignore[assignment,misc]
+    decode_naddr = None  # type: ignore[assignment,misc]
+    decode_nevent = None  # type: ignore[assignment,misc]
+    encode_naddr = None  # type: ignore[assignment,misc]
+    encode_nevent = None  # type: ignore[assignment,misc]
+    publish_event = None  # type: ignore[assignment,misc]
+
+try:
     from tollbooth.identity_proof import (
         PROOF_EVENT_KIND,
         sign_request,
@@ -334,9 +361,11 @@ __all__ = [
     "PricingResolver",
     "ProofGrantRevocations",
     "PropertySpec",
+    "PublishReport",
     "RegistryError",
     "RelayRegistry",
     "RelayRegistryError",
+    "RelayResult",
     "SecureCourierService",
     "SessionBindingBackend",
     # Session Caches
@@ -360,7 +389,11 @@ __all__ = [
     "WebSearchError",
     "X402Client",
     "async_validate_operator_tools",
+    "build_article_event",
     "build_messages_request",
+    "build_note_event",
+    "build_profile_metadata_event",
+    "build_relay_list_event",
     "capability_uuid",
     "classify_llm_failure",
     "classify_upstream_payment",
@@ -368,6 +401,10 @@ __all__ = [
     "courier_ping",
     # Shortlinks
     "create_shortlink",
+    "decode_naddr",
+    "decode_nevent",
+    "encode_naddr",
+    "encode_nevent",
     "ensure_bootstrapped",
     "fetch_text",
     "get_relays",
@@ -378,6 +415,7 @@ __all__ = [
     "model_for",
     "passages",
     "probe_relay_liveness",
+    "publish_event",
     "resolve_npub",
     "resolve_oracle_service",
     "resolve_relays",
