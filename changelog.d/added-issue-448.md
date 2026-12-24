@@ -1,1 +1,0 @@
-- Shared Neon SQL-over-HTTP client at `tollbooth.neon_http` (`NeonHttp` with `get_client` / `execute` / `ensure_schema`, plus the historical `_`-prefixed aliases). Community utilities (shortlinks, oauth2-collector) import it instead of duplicating the httpx + Neon HTTP boilerplate.
