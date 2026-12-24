@@ -5,6 +5,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.142.0] — 2026-12-24
+
+### Added
+
+- The Authority owner can read fleet vendor spend with `network_vendor_spend`.
+  The snapshot prices Horizon, Neon, Cloudflare, OpenRouter, Anthropic, Modal,
+  and BTCPay into `vendor_spend_version: 1`, caches for an hour, and treats a
+  missing vendor key as `configured: false`.
+
+### Fixed
+
+- Identity-proof docs now match the code: a proof grant lasts 2 hours by default and at most 90 days, a request with no `Authorization` header is refused, and a placeholder bearer is anonymous.
+
 ## [0.141.0] — 2026-12-24
 
 ### Added
