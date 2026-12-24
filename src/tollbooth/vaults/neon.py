@@ -258,7 +258,10 @@ class NeonVault:
         bodyless 4xx — anything where Neon didn't tell us why.
         """
         body = {"query": query, "params": params or []}
-        resp = await self._client.post(self._endpoint, json=body)
+        from tollbooth.telemetry import timed_db_operation
+
+        with timed_db_operation():
+            resp = await self._client.post(self._endpoint, json=body)
 
         # Read the body before raise_for_status so 4xx error messages from
         # Neon (which arrive as `{"message": "..."}` in a 400 body) surface
@@ -300,7 +303,10 @@ class NeonVault:
         concern's tables land together or not at all.
         """
         body = {"queries": [{"query": q, "params": []} for q in queries]}
-        resp = await self._client.post(self._endpoint, json=body)
+        from tollbooth.telemetry import timed_db_operation
+
+        with timed_db_operation():
+            resp = await self._client.post(self._endpoint, json=body)
         if resp.status_code >= 400:
             try:
                 err_body = resp.json()

@@ -28,6 +28,8 @@ def test_core_fields_passthrough():
     assert r["tollbooth_dpyc_version"] == "0.44.3"
     assert r["vault_configured"] is True and r["courier_has_vault"] is True
     assert r["process_id"] == 4242
+    assert r["telemetry_version"] == 1
+    assert "telemetry" in r and "process" in r["telemetry"]
 
 
 def test_docket_diagnostic_unset_is_ephemeral_memory():

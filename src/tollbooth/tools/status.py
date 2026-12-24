@@ -79,6 +79,11 @@ def build_service_status(
     ``OperatorRuntime.uses_async_jobs``). A server that runs no background work
     omits the block entirely rather than reporting an inert ``memory (default)``
     backend that an agent would misread as a live, denial-capable subsystem.
+
+    ``telemetry_version`` and ``telemetry`` are always present so Pricing
+    Studio's ``callServiceStatus`` can decode one shape. When the
+    ``[telemetry]`` extra is absent the snapshot reports ``enabled: false``
+    and empty metric maps; process stats are still filled from the stdlib.
     """
     build_info: dict[str, str] = {}
     for key in _BUILD_INFO_KEYS:
@@ -104,6 +109,10 @@ def build_service_status(
     }
     if include_async_jobs:
         status["async_jobs"] = build_docket_diagnostic(env)
+    from tollbooth.telemetry import TELEMETRY_VERSION, snapshot
+
+    status["telemetry_version"] = TELEMETRY_VERSION
+    status["telemetry"] = snapshot()
     return status
 
 

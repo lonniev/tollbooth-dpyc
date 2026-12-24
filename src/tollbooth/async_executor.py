@@ -70,6 +70,9 @@ class InProcessExecutor:
 
         # The registered runner does the work directly against the operator's
         # own vault and Neon — the same runner ModalExecutor spawns remotely.
+        from tollbooth.telemetry import record_job_run
+
+        record_job_run(executor="in_process")
         asyncio.create_task(self._runtime._run_job(claim))
         return ""  # no detached handle — the Neon row is the source of truth
 
@@ -127,6 +130,9 @@ class ModalExecutor:
 
         # `spawn` is sync and does network I/O; keep it off the event loop so a
         # slow control-plane call cannot stall the tool response it precedes.
+        from tollbooth.telemetry import record_job_run
+
+        record_job_run(executor="modal")
         call = await asyncio.to_thread(self._function().spawn, claim)
         return str(call.object_id)
 
