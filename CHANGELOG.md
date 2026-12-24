@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.143.0] — 2026-12-24
+
+### Added
+
+- Tollbooth MCPs can import `tollbooth.nostr_publish` to sign kind-1 notes,
+  NIP-23 articles, NIP-65 relay lists, and kind-0 bot profiles, encode NIP-19
+  `nevent`/`naddr` pointers, and fan a signed event out to relays without
+  duplicating Schnorr signing or per-relay OK handling.
+
 ## [0.142.0] — 2026-12-24
 
 ### Added
