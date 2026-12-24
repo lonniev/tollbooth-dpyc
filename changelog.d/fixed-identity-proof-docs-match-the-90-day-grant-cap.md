@@ -1,0 +1,1 @@
+- Identity-proof docs now match the code: a proof grant lasts 2 hours by default and at most 90 days, a request with no `Authorization` header is refused, and a placeholder bearer is anonymous.

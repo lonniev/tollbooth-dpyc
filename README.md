@@ -562,7 +562,7 @@ Every tool takes the `npub` it acts as, and only that: the connection proves it.
 
 A connection proves an npub in one of two ways, both read from the HTTP `Authorization` header. Setting `OperatorRuntime(holder_auth_url="https://<your-host>")` turns them on.
 
-**Signed requests (a caller that holds the nsec).** An Operator calling its Authority, an agent with its own keyring, the native Pricing Studio: each signs every HTTP request with the npub's key, NIP-98 style. The header is `Authorization: Nostr <base64 kind-27235 event>`, whose tags name the URL (`u`), the `method`, the sha256 of the body (`payload`) and a random `nonce`. The signature authorizes that one request and nothing else; events older than 60 seconds and replays are refused. The signer needs no grant.
+**Signed requests (a caller that holds the nsec).** An Operator calling its Authority, an agent with its own keyring, the native Pricing Studio: each signs every HTTP request with the npub's key, NIP-98 style. The header is `Authorization: Nostr <base64 kind-27235 event>`, or `Bearer nostr.<same>` for a client that sends only Bearer. The event's tags name the URL (`u`), the `method`, the sha256 of the body (`payload`) and a random `nonce`. The signature authorizes that one request and nothing else; events older than 60 seconds and replays are refused. The signer needs no grant.
 
 ```python
 from tollbooth.identity_proof import sign_request
@@ -578,9 +578,9 @@ client = service_client(url, nsec)                               # a FastMCP cli
 2. The patron replies from their own Nostr client, optionally stating how long the proof should last; the reply is signed by the patron's key.
 3. `receive_npub_proof(patron_npub, nonce)` drains the pinned relay, verifies the signed reply, and puts a grant in the holder's wallet. The reply to the caller carries no grant.
 
-The grant is an Operator-signed kind-30080 event binding the patron's npub, the hash of the `nonce`, the patron's verified reply signature, and the expiry the patron chose (up to a 30-day cap). The wallet keeps it as `{"grant": <event>}`. On each call the gate checks the Operator's signature, the npub and the expiry; `forget_credentials` revokes every grant issued to a patron. Many npubs can share one connection, and the grant never enters the model's transcript. `held_identities` lists what a connection holds, and `check_proof_status(patron_npub)` reports whether it proves an npub and for how long.
+The grant is an Operator-signed kind-30080 event binding the patron's npub, the hash of the `nonce`, the patron's verified reply signature, and the expiry the patron chose (2 hours by default, at most 90 days). The wallet keeps it as `{"grant": <event>}`. On each call the gate checks the Operator's signature, the npub and the expiry; `forget_credentials` revokes every grant issued to a patron. Many npubs can share one connection, and the grant never enters the model's transcript. `held_identities` lists what a connection holds, and `check_proof_status(patron_npub)` reports whether it proves an npub and for how long.
 
-Any other request is anonymous and acts as no npub: free tools answer it, and a paid tool returns `proof_required` with both ways to prove the npub. `request_npub_proof` and `receive_npub_proof` refuse a connection that is not a holder.
+A request with no `Authorization` header gets 401, whose `WWW-Authenticate` names the OAuth metadata. Any other bearer this server did not issue, e.g. `Bearer anonymous`, is anonymous and acts as no npub: free tools answer it, and a paid tool returns `proof_required` with both ways to prove the npub. `request_npub_proof` and `receive_npub_proof` refuse a connection that is not a holder.
 
 A service that keeps no holders, such as the dpyc-oracle, installs `tollbooth.holder_auth.SignedRequestProvider`: a signed request proves its npub, every other request is anonymous and never refused at the door, and tools read the signer with `signed_npub()`.
 
