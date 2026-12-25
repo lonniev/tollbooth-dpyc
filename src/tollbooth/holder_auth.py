@@ -97,6 +97,14 @@ def current_holder() -> str | None:
     return str((token.claims or {}).get("holder") or "") or None
 
 
+def current_client_id() -> str | None:
+    """The OAuth client id of the holder behind the request in flight, or None."""
+    token = _request_token()
+    if token is None or token.client_id in (ANONYMOUS, SIGNED):
+        return None
+    return str(token.client_id or "") or None
+
+
 def signed_npub() -> str | None:
     """The npub whose key signed the request in flight, or None."""
     token = _request_token()

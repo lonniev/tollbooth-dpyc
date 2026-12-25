@@ -46,8 +46,10 @@ APPROVAL_GIFT_WRAP_TAG = "dpyc-approval"
 PEER_SERVICE = "peer_grant"
 # A statement an npub signs by replying (tools/signature.py), on the same machinery.
 SIGNATURE_SERVICE = "signature"
+# A holder session confirming it may revoke another connection's grant, or every grant.
+GRANT_REVOKE_SERVICE = "grant_revoke"
 # Every approval service whose open channels share one patron's DM queue.
-_APPROVAL_SERVICES = (PROOF_SERVICE, PEER_SERVICE, SIGNATURE_SERVICE)
+_APPROVAL_SERVICES = (PROOF_SERVICE, PEER_SERVICE, SIGNATURE_SERVICE, GRANT_REVOKE_SERVICE)
 
 
 def _is_approval_state(state: str) -> bool:
@@ -256,6 +258,69 @@ def harvest_request_origin() -> str | None:
     except Exception:  # noqa: BLE001
         return None
     return _assemble_origin(headers, req)
+
+
+def _origin_of_url(url: str) -> str:
+    """The scheme://host of a URL, or "" when it has none."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return ""
+
+
+async def harvest_wallet_grant_metadata(rt: Any) -> dict[str, str]:
+    """Non-secret labels for a grant going into the calling holder's wallet.
+
+    ``client_label`` comes from the OAuth client's registered name (or
+    software id), then from a short User-Agent. ``origin`` is the request's
+    Origin header, else the origin of Referer, else of the client's first
+    redirect URI. ``user_agent`` is the request's User-Agent, shortened.
+    Missing signals store as empty strings; nothing here is a bearer secret.
+    """
+    from tollbooth.holder_auth import current_client_id
+    from tollbooth.vaults.holder_store import (
+        CLIENT_LABEL_MAX,
+        ORIGIN_MAX,
+        USER_AGENT_MAX,
+        sanitize_wallet_meta,
+    )
+
+    headers: dict[str, str] = {}
+    try:
+        from fastmcp.server.dependencies import get_http_headers
+        headers = {k.lower(): v for k, v in (get_http_headers() or {}).items()}
+    except Exception:  # noqa: BLE001 — a tool call with no HTTP request has no headers
+        headers = {}
+
+    user_agent = sanitize_wallet_meta(headers.get("user-agent") or "", USER_AGENT_MAX)
+    origin = sanitize_wallet_meta(headers.get("origin") or "", ORIGIN_MAX)
+    if not origin:
+        origin = sanitize_wallet_meta(_origin_of_url(headers.get("referer") or ""), ORIGIN_MAX)
+
+    client_label = ""
+    client_id = current_client_id()
+    if client_id:
+        try:
+            info = await (await rt.holder_store()).client(client_id)
+            if info:
+                import json as _json
+                parsed = _json.loads(info)
+                client_label = str(parsed.get("client_name") or parsed.get("software_id") or "")
+                if not origin:
+                    uris = parsed.get("redirect_uris") or []
+                    if uris:
+                        origin = sanitize_wallet_meta(_origin_of_url(str(uris[0])), ORIGIN_MAX)
+        except Exception:
+            logger.debug("wallet grant client metadata unavailable", exc_info=True)
+    if not client_label:
+        client_label = user_agent
+    return {
+        "client_label": sanitize_wallet_meta(client_label, CLIENT_LABEL_MAX),
+        "origin": origin,
+        "user_agent": user_agent,
+    }
 
 
 def _needs_holder(tool: str) -> dict[str, Any]:
@@ -640,7 +705,12 @@ async def receive_npub_proof_tool(
 
     # The grant stays in the holder's wallet, so it never enters the
     # caller's transcript; paid calls then name only the npub.
-    await (await rt.holder_store()).hold(holder, resolved, envelope, expires_at_ts)
+    meta = await harvest_wallet_grant_metadata(rt)
+    await (await rt.holder_store()).hold(
+        holder, resolved, envelope, expires_at_ts,
+        client_label=meta["client_label"], origin=meta["origin"],
+        user_agent=meta["user_agent"], granted_at=issued_at,
+    )
     return {**proven, "held_by_connection": True}
 
 

@@ -264,6 +264,9 @@ and `forget_credentials` only when the whole row should go.
 | `receive_npub_proof` | Free | Verify the patron's signed reply and put the npub in this holder's wallet (holder connections only) |
 | `check_proof_status` | Free | `check_proof_status(patron_npub)` — whether this connection proves the npub, and for how long |
 | `held_identities` | Free | The npubs this connection holds, with when each grant expires |
+| `list_active_grants` | Free | Live holder grants and peer grants for a patron, with client metadata — never tokens or envelopes |
+| `revoke_holder_grants` | Free | Drop selected holder grants, or every holder grant; a holder signing out needs no step-up, any other revoke from a holder session needs a Secure Courier confirmation |
+| `revoke_peer_grants` | Free | Drop selected peer grants, or every peer grant; `revoke_peer_grant` remains the one-peer path |
 
 ### Nostr Profile
 

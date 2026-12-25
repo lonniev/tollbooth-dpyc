@@ -28,6 +28,8 @@ class ErrorCode:
     PROOF_INVALID = "proof_invalid"          # a held grant does not verify
     PROOF_CHALLENGE_REVOKED = "proof_challenge_revoked"  # challenge predates the patron's revocation
     PROOF_REVOCATIONS_UNAVAILABLE = "proof_revocations_unavailable"  # revocation store did not answer; retry
+    STEP_UP_REQUIRED = "step_up_required"  # holder must confirm a cross-session revoke by Secure Courier
+    APPROVAL_PENDING = "approval_pending"  # step-up reply not yet collected; wait for the patron
 
     # An Authority owner's act (its request queue, Neon health): the request
     # must prove the Authority's own npub.
