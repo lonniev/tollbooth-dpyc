@@ -74,6 +74,10 @@ class ErrorCode:
     COURIER_NOT_FOUND = "courier_not_found"                # relay drained; no DM matched the nonce
     COURIER_RELAY_UNREACHABLE = "courier_relay_unreachable"  # pinned relay never answered; nothing was drained
     COURIER_CHANNEL_BUSY = "courier_channel_busy"          # a request for (npub, service) is still open
+    # Self-DM replies are addressed to a one-time delivery key. Without that
+    # key the drain would query only the operator pubkey and report an empty
+    # mailbox even when the reply is sitting on the pinned relay.
+    COURIER_SELF_DM_DELIVERY_KEY_MISSING = "courier_self_dm_delivery_key_missing"
 
     # Billing / pricing
     INSUFFICIENT_BALANCE = "insufficient_balance"

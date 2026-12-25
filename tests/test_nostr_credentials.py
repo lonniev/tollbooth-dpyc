@@ -108,6 +108,40 @@ def _seed_channel(
     ex._pinned_relays[(sender_bech32, service)] = relay
 
 
+def _event_p_tag(event: dict) -> str:
+    """The recipient hex a DM names in its first ``p`` tag."""
+    return next((t[1] for t in event.get("tags", []) if len(t) > 1 and t[0] == "p"), "")
+
+
+def _relay_serving_p_tagged_events(events: list[dict]) -> MagicMock:
+    """A relay that returns *events* only when the REQ ``#p`` names their recipient.
+
+    Production self-DM replies are addressed to the channel's one-time
+    delivery key. A drain that queries only the operator pubkey sees none
+    of those events, which is the empty-mailbox symptom this mock reproduces.
+    """
+    queued: list[dict] = []
+
+    def send(msg: str) -> None:
+        parsed = json.loads(msg)
+        if not parsed or parsed[0] != "REQ":
+            return
+        listen: set[str] = set()
+        for filt in parsed[2:]:
+            listen.update(filt.get("#p") or [])
+        queued[:] = [event for event in events if _event_p_tag(event) in listen]
+
+    def recv() -> str:
+        if queued:
+            return json.dumps(["EVENT", "courier", queued.pop(0)])
+        return json.dumps(["EOSE", "courier"])
+
+    mock_ws = MagicMock()
+    mock_ws.send = MagicMock(side_effect=send)
+    mock_ws.recv = MagicMock(side_effect=recv)
+    return mock_ws
+
+
 def _make_nip04_event(
     sender_privkey: PrivateKey,
     recipient_pubkey_hex: str,
@@ -2769,6 +2803,149 @@ class TestEphemeralAgentSelfDm:
         # Both nonce and ephemeral agent should be cleaned up
         assert nonce_key not in ex._ephemeral_agents
         assert nonce_key not in ex._pending_nonces
+
+    @pytest.mark.asyncio
+    async def test_self_dm_pending_always_persists_delivery_key(self):
+        """A self-DM channel writes agent_nsec_hex into the vault pending record."""
+        operator = PrivateKey()
+        vault = MockCredentialVault()
+        ex = _make_exchange(nsec=operator.nsec, credential_vault=vault)
+        operator_npub = operator.public_key.bech32()
+
+        with patch.object(ex, "_start_subscription"), \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_send_dm_as"):
+            await ex.open_channel(
+                "x", greeting="Hello", recipient_npub=operator_npub,
+            )
+
+        pending = await ex._vault_fetch("__pending__x", operator_npub)
+        assert pending is not None
+        agent_key = ex._ephemeral_agents[(operator_npub, "x")]
+        assert pending.get("agent_nsec_hex") == agent_key.hex()
+
+    @pytest.mark.asyncio
+    async def test_self_dm_reply_found_after_cold_start_drain(self):
+        """A reply addressed to the delivery key is found after a cold start.
+
+        The drain must restore agent_nsec_hex from the vault before querying
+        the pinned relay, or the #p filter never names the delivery key and
+        the reply is invisible.
+        """
+        operator = PrivateKey()
+        vault = MockCredentialVault()
+        ex = _make_exchange(nsec=operator.nsec, credential_vault=vault)
+        operator_npub = operator.public_key.bech32()
+
+        with patch.object(ex, "_start_subscription"), \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_send_dm_as"):
+            channel = await ex.open_channel(
+                "x", greeting="Hello", recipient_npub=operator_npub,
+            )
+
+        nonce = channel["nonce"]
+        nonce_key = (operator_npub, "x")
+        agent_key = ex._ephemeral_agents[nonce_key]
+        payload = {"api_key": "cold-start-key", "api_secret": "cold-start-secret"}
+        event = _make_nip04_event(
+            operator, agent_key.public_key.hex(),
+            {**payload, "nonce": nonce}, nonce=None,
+        )
+
+        # Cold start: this process remembers nothing about the channel.
+        ex._pending_nonces.clear()
+        ex._pinned_relays.clear()
+        ex._bound_to.clear()
+        ex._ephemeral_agents.clear()
+
+        mock_ws = _relay_serving_p_tagged_events([event])
+        with patch("tollbooth.nostr_credentials.create_connection", return_value=mock_ws), \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_request_deletion"):
+            result = await ex.receive(operator_npub, service="x", nonce=nonce)
+
+        assert result["success"] is True
+        assert result["credentials"]["api_key"] == "cold-start-key"
+
+    @pytest.mark.asyncio
+    async def test_self_dm_reply_found_when_delivery_key_lost_from_memory(self):
+        """Pending nonce in memory is not enough: a lost delivery key is restored.
+
+        ``_resolve_pinned_record`` used to skip the vault whenever the pending
+        record and nonce already matched in memory. A process that still held
+        the nonce but had lost the one-time key then drained with only the
+        operator pubkey and reported 0 messages.
+        """
+        operator = PrivateKey()
+        vault = MockCredentialVault()
+        ex = _make_exchange(nsec=operator.nsec, credential_vault=vault)
+        operator_npub = operator.public_key.bech32()
+
+        with patch.object(ex, "_start_subscription"), \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_send_dm_as"):
+            channel = await ex.open_channel(
+                "x", greeting="Hello", recipient_npub=operator_npub,
+            )
+
+        nonce = channel["nonce"]
+        nonce_key = (operator_npub, "x")
+        agent_key = ex._ephemeral_agents[nonce_key]
+        payload = {"api_key": "restored-key", "api_secret": "restored-secret"}
+        event = _make_nip04_event(
+            operator, agent_key.public_key.hex(),
+            {**payload, "nonce": nonce}, nonce=None,
+        )
+
+        # Pending record and matching nonce stay in memory; only the key is gone.
+        assert nonce_key in ex._pending_nonces
+        assert nonce_key in ex._pinned_relays
+        ex._ephemeral_agents.clear()
+
+        mock_ws = _relay_serving_p_tagged_events([event])
+        with patch("tollbooth.nostr_credentials.create_connection", return_value=mock_ws), \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_request_deletion"):
+            result = await ex.receive(operator_npub, service="x", nonce=nonce)
+
+        assert result["success"] is True
+        assert result["credentials"]["api_key"] == "restored-key"
+
+    @pytest.mark.asyncio
+    async def test_self_dm_missing_delivery_key_is_a_specific_error(self):
+        """A self-DM channel with no delivery key must not report 0 messages."""
+        operator = PrivateKey()
+        vault = MockCredentialVault()
+        ex = _make_exchange(nsec=operator.nsec, credential_vault=vault)
+        operator_npub = operator.public_key.bech32()
+
+        with patch.object(ex, "_start_subscription"), \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_send_dm_as"):
+            channel = await ex.open_channel(
+                "x", greeting="Hello", recipient_npub=operator_npub,
+            )
+
+        nonce = channel["nonce"]
+        pending = await ex._vault_fetch("__pending__x", operator_npub)
+        assert pending is not None
+        pending.pop("agent_nsec_hex", None)
+        pending.pop("__meta__", None)
+        await ex._vault_store("__pending__x", operator_npub, pending)
+        ex._ephemeral_agents.clear()
+
+        with patch.object(ex, "_fetch_dms_from_relays") as mock_fetch, \
+             patch.object(ex, "send_dm"), \
+             patch.object(ex, "_request_deletion"):
+            result = await ex.receive(operator_npub, service="x", nonce=nonce)
+
+        assert result["success"] is False
+        assert result["error_code"] == ErrorCode.COURIER_SELF_DM_DELIVERY_KEY_MISSING
+        assert "delivery key could not be restored" in result["error"]
+        assert "fresh courier channel" in result["error"]
+        assert "0 message(s)" not in result["error"]
+        mock_fetch.assert_not_called()
 
     def test_build_gift_wrap_with_explicit_key(self):
         """_build_gift_wrap_with uses the provided key for rumor + seal."""

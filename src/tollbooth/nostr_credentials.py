@@ -438,6 +438,12 @@ _COURIER_RESOLVE_ERRORS = {
         "the relay's problem, not yours — do not re-send. Call {request_tool} "
         "for a fresh channel, which will pin a relay that is currently up."
     ),
+    ErrorCode.COURIER_SELF_DM_DELIVERY_KEY_MISSING: (
+        "This self-DM courier channel's one-time delivery key could not be "
+        "restored from memory or the vault, so the pinned relay cannot be "
+        "drained for the reply. Call {request_tool} to open a fresh courier "
+        "channel."
+    ),
 }
 
 
@@ -1177,6 +1183,11 @@ class NostrCredentialExchange:
                 found = stored
         if found is None or found.answerable_until <= now:
             return None
+        # A self-DM channel's reply is addressed to its one-time delivery key.
+        # Memory can hold the nonce and pin after that key was lost; restore
+        # it from the vault so a still-open request still names the agent npub.
+        if npub == self._npub and key not in self._ephemeral_agents:
+            await self._restore_self_dm_delivery_key(npub, service, found.nonce)
         return found
 
     def _open_request_in_memory(self, key: tuple[str, str]) -> OpenRequest | None:
@@ -1219,13 +1230,45 @@ class NostrCredentialExchange:
                 self._pinned_relays[key] = pin_url
             agent_nsec_hex = blob.get("agent_nsec_hex")
             if agent_nsec_hex:
-                restored_key = PrivateKey(bytes.fromhex(agent_nsec_hex))
+                restored_key = PrivateKey(bytes.fromhex(str(agent_nsec_hex)))
                 self._ephemeral_agents[key] = restored_key
         if agent_nsec_hex:
             logger.info(
                 "Restored ephemeral agent %s for %s/%s from the vault",
                 restored_key.public_key.bech32()[:20], key[0][:16], key[1],
             )
+
+    async def _restore_self_dm_delivery_key(
+        self, sender_npub: str, service: str, nonce: str,
+    ) -> bool:
+        """Put a self-DM channel's one-time delivery key back in memory.
+
+        Relays drop self-addressed DMs, so a self-DM reply is addressed to
+        the channel's one-time delivery key. The drain's ``#p`` filter and
+        the decrypt step both need that key. It lives in
+        ``_ephemeral_agents`` and, across processes, in the vault's
+        ``__pending__`` record as ``agent_nsec_hex``.
+
+        Re-reads the vault whenever this is a self-DM channel and the key
+        is missing from memory, even if the pending nonce and pin are
+        already loaded. Returns True when this is not a self-DM channel,
+        or when the key is in memory after this call.
+        """
+        if sender_npub != self._npub:
+            return True
+        nonce_key = (sender_npub, service)
+        if nonce_key in self._ephemeral_agents:
+            return True
+        if self._credential_vault is None:
+            return False
+        pending = await self._vault_fetch(f"__pending__{service}", sender_npub)
+        if (
+            pending
+            and str(pending.get("nonce")) == nonce
+            and pending.get("agent_nsec_hex")
+        ):
+            self._adopt_pending(nonce_key, pending)
+        return nonce_key in self._ephemeral_agents
 
     def _still_open(
         self, request: OpenRequest, recipient_npub: str, service: str, state: str,
@@ -1594,8 +1637,22 @@ class NostrCredentialExchange:
                     "rendezvous_relay": committed_relay,
                     "bound_to": bound_to,
                 }
-                if agent_key is not None:
-                    pending_blob["agent_nsec_hex"] = agent_key.hex()
+                # Self-DM replies are addressed to the one-time delivery key,
+                # so the pending record must keep that key for every later
+                # process that drains the pinned relay. Read it back from the
+                # in-memory map so a re-save cannot drop it.
+                if is_self_dm:
+                    stored_key = (
+                        self._ephemeral_agents.get((recipient_npub, state))
+                        or agent_key
+                    )
+                    if stored_key is not None:
+                        pending_blob["agent_nsec_hex"] = stored_key.hex()
+                    else:
+                        logger.error(
+                            "Self-DM channel %s/%s has no delivery key to persist",
+                            recipient_npub[:16], state,
+                        )
                 await self._vault_store(
                     f"__pending__{state}", recipient_npub, pending_blob,
                 )
@@ -2196,7 +2253,9 @@ class NostrCredentialExchange:
         reveals nothing. Performs
         cold-start recovery from the vault (restoring the in-memory nonce,
         pin, and ephemeral agent key) when the in-memory state is gone after
-        a process restart.
+        a process restart. A self-DM channel whose pending nonce is already
+        in memory still re-reads the vault when the one-time delivery key
+        is missing, so the drain can query that key's ``#p`` tag.
 
         This is the gate for the deterministic Secure Courier retrieve path:
         the client names ``(sender_npub, service, nonce)`` and the drain
@@ -2206,7 +2265,8 @@ class NostrCredentialExchange:
             ``(pinned_relay, None)`` on success, or ``(None, error_code)``
             where ``error_code`` is one of ``ErrorCode.COURIER_NO_PENDING_RECORD``
             / ``COURIER_NONCE_MISMATCH`` / ``COURIER_TOKEN_EXPIRED`` /
-            ``COURIER_NO_PINNED_RELAY``.
+            ``COURIER_NO_PINNED_RELAY`` /
+            ``COURIER_SELF_DM_DELIVERY_KEY_MISSING``.
         """
         # Key by the RAW service — open_channel stores the pending record
         # under the exact service string the request used (see open_channel:
@@ -2261,6 +2321,13 @@ class NostrCredentialExchange:
 
         if not pinned:
             return None, ErrorCode.COURIER_NO_PINNED_RELAY
+
+        # Drain queries ``#p`` for the operator pubkey plus every loaded
+        # delivery key. A self-DM reply is addressed to the one-time key, so
+        # restore that key from the vault before the drain even when the
+        # pending nonce and pin are already in memory.
+        if not await self._restore_self_dm_delivery_key(sender_npub, service, nonce):
+            return None, ErrorCode.COURIER_SELF_DM_DELIVERY_KEY_MISSING
 
         return pinned, None
 
