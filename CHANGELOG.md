@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.145.0] — 2026-12-24
+
+### Fixed
+
+- `network_vendor_spend` drops its one-hour snapshot when Authority operator
+  credentials are delivered, rotated, or forgotten, so a newly vaulted vendor
+  key shows up on the next read. `force_refresh` still skips a fresh cache and
+  replaces the stored snapshot.
+
 ## [0.144.0] — 2026-12-24
 
 ### Fixed
