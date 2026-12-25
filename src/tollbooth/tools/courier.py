@@ -163,6 +163,13 @@ async def receive_credentials_tool(
                         "best-effort forget of rejected credentials failed",
                         exc_info=True,
                     )
+                try:
+                    rt.invalidate_credential_dependent_caches()
+                except Exception:  # never fail a receive over this
+                    logger.debug(
+                        "credential-dependent cache invalidation failed",
+                        exc_info=True,
+                    )
                 # DM the sender about the problem
                 rejection_msg = (
                     "Credential rejection from " + (service_name or slug) + ":\n\n"
@@ -197,6 +204,13 @@ async def receive_credentials_tool(
                 rt.invalidate_async_executor()
             except Exception:  # never fail a receive over this
                 logger.debug("async-executor invalidation failed", exc_info=True)
+            try:
+                rt.invalidate_credential_dependent_caches()
+            except Exception:  # never fail a receive over this
+                logger.debug(
+                    "credential-dependent cache invalidation failed",
+                    exc_info=True,
+                )
         return result
     except Exception as e:  # noqa: BLE001
         return {"success": False, "error": str(e)}
@@ -229,6 +243,14 @@ async def forget_credentials_tool(
         result = await courier.forget(target_npub, service)
         if service == rt.operator_credential_service:
             rt._cashier = None
+            if result.get("success"):
+                try:
+                    rt.invalidate_credential_dependent_caches()
+                except Exception:  # never fail a forget over this
+                    logger.debug(
+                        "credential-dependent cache invalidation failed",
+                        exc_info=True,
+                    )
         # Forgetting a patron revokes every proof grant issued to them: the
         # watermark refuses any grant minted up to now. The vault write is
         # authoritative — say so if it did not take, never pretend it did.

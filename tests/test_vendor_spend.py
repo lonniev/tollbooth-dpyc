@@ -535,6 +535,13 @@ async def test_cache_hit_stale_refresh_and_force_refresh():
     )
     assert forced["cached"] is False
     assert calls["n"] > n_after_first
+    replaced = await collect_vendor_spend(
+        creds={"openrouter_api_key": "or"},
+        cache_ttl_seconds=3600,
+        http_client=http,
+    )
+    assert replaced["cached"] is True
+    assert replaced["fetched_at"] == forced["fetched_at"]
 
     # TTL 0 means every call is stale.
     reset_vendor_spend_cache()

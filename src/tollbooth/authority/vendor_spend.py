@@ -8,8 +8,11 @@ JSON contract (``vendor_spend_version: 1``) Pricing Studio can render.
 A missing key is a calm ``configured: false`` on that vendor, never a
 failed call. One vendor's HTTP error stays on that vendor. The snapshot
 is cached in process memory (default one hour) and refreshed on the next
-request when stale; ``force_refresh`` skips the cache. There is no
-background daemon — Horizon freezes a process between requests.
+request when stale; ``force_refresh`` skips the cache and replaces the
+stored snapshot. Operator credential writes (Secure Courier delivery,
+field rotation, or forget) drop the cache so the next read sees the vault
+immediately. There is no background daemon — Horizon freezes a process
+between requests.
 
 Secrets are OPTIONAL Authority credentials delivered via Secure Courier
 and read from the operator vault, never from the iPad and never required
@@ -62,7 +65,11 @@ _cache_stored_at: float = 0.0
 
 
 def reset_vendor_spend_cache() -> None:
-    """Drop the in-memory snapshot. Used by tests and a forced refresh."""
+    """Drop the in-memory snapshot.
+
+    Called by tests, by ``force_refresh``, and whenever Authority operator
+    credentials are stored, rotated, or forgotten.
+    """
     global _cache_payload, _cache_stored_at
     _cache_payload = None
     _cache_stored_at = 0.0
@@ -990,9 +997,10 @@ async def collect_vendor_spend(
 
     ttl = max(int(cache_ttl_seconds), 0)
     now_mono = time.monotonic()
-    if (
-        not force_refresh
-        and _cache_payload is not None
+    if force_refresh:
+        reset_vendor_spend_cache()
+    elif (
+        _cache_payload is not None
         and ttl > 0
         and (now_mono - _cache_stored_at) < ttl
     ):
