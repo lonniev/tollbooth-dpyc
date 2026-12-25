@@ -1,1 +1,0 @@
-- Secure Courier restores a self-DM channel's one-time delivery key from the vault `__pending__` record before draining the pinned relay, even when the pending nonce is already in memory. If that key cannot be restored, `receive()` returns a specific error asking for a fresh courier channel.
