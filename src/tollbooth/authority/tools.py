@@ -1604,7 +1604,9 @@ def register_authority_tools(
         ``configured: false`` on that vendor; one vendor's error stays on that
         vendor. The snapshot is cached in process memory (TTL from
         ``vendor_spend_cache_ttl_seconds``, default 3600) and refreshed on the
-        next request when stale. ``force_refresh`` skips the cache.
+        next request when stale. ``force_refresh`` skips the cache and
+        replaces the stored snapshot. Delivering, rotating, or forgetting
+        operator credentials drops the cache immediately.
 
         Vendor secrets are OPTIONAL and courier-delivered into this Authority's
         vault (read-only scopes). They never belong on the iPad. Neon reuses

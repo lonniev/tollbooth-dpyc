@@ -2369,6 +2369,8 @@ class OperatorRuntime:
             ok = await courier._exchange._vault_store(
                 svc, patron_npub, credentials, just_delivered=just_delivered,
             )
+            if ok and svc == self.operator_credential_service:
+                self.invalidate_credential_dependent_caches()
             return ok
         except Exception as exc:  # noqa: BLE001
             logger.warning("Patron session store failed: %s", exc)
@@ -3802,6 +3804,26 @@ class OperatorRuntime:
             "Long-runner credentials changed — the next async job will re-probe "
             "for a detached executor.",
         )
+
+    def invalidate_credential_dependent_caches(self) -> None:
+        """Drop in-memory snapshots built from operator vault secrets.
+
+        ``network_vendor_spend`` keeps a one-hour process snapshot of vendor
+        configuration and burn. Delivering, rotating, or forgetting operator
+        credentials must drop that snapshot so the next owner read reflects
+        the vault immediately, without waiting for the TTL or passing
+        ``force_refresh``. Safe on any operator: the Authority cache is
+        process-local and unused elsewhere.
+        """
+        try:
+            from tollbooth.authority.vendor_spend import reset_vendor_spend_cache
+
+            reset_vendor_spend_cache()
+        except Exception:
+            logger.debug(
+                "credential-dependent cache invalidation failed",
+                exc_info=True,
+            )
 
     def uses_async_jobs(self) -> bool:
         """True when this server has opted into the claim-check async-job path.
