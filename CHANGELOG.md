@@ -5,6 +5,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.146.0] — 2026-12-25
+
+### Added
+
+- A patron can list live holder grants and peer grants (`list_active_grants`)
+  and revoke selected holder connections or peers (`revoke_holder_grants`,
+  `revoke_peer_grants`) without wiping saved third-party credentials.
+  Holder wallets keep a short client label, origin, user agent and grant
+  time. A holder signing itself out needs no extra confirmation; revoking
+  any other connection, or every connection, from a holder session asks
+  the patron to confirm by Secure Courier. `revoke_peer_grant` is unchanged.
+
 ## [0.145.0] — 2026-12-24
 
 ### Fixed
