@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.144.0] — 2026-12-24
+
+### Fixed
+
+- Secure Courier restores a self-DM channel's one-time delivery key from the vault `__pending__` record before draining the pinned relay, even when the pending nonce is already in memory. If that key cannot be restored, `receive()` returns a specific error asking for a fresh courier channel.
+
 ## [0.143.0] — 2026-12-24
 
 ### Added
