@@ -50,7 +50,7 @@ class MemoryHolderStore:
     def __init__(self) -> None:
         self.clients: dict[str, str] = {}
         self.tokens: dict[tuple[str, str], TokenRow] = {}
-        self.wallet: dict[tuple[str, str], tuple[str, int]] = {}
+        self.wallet: dict[tuple[str, str], tuple[str, int, dict[str, Any]]] = {}
 
     async def save_client(self, client_id: str, info_json: str) -> None:
         self.clients[client_id] = info_json
@@ -79,8 +79,15 @@ class MemoryHolderStore:
         now = time.time()
         self.tokens = {k: r for k, r in self.tokens.items() if r.expires_at >= now}
 
-    async def hold(self, holder_id: str, npub: str, envelope: str, expires_at: int) -> None:
-        self.wallet[(holder_id, npub)] = (envelope, expires_at)
+    async def hold(
+        self, holder_id: str, npub: str, envelope: str, expires_at: int, *,
+        client_label: str = "", origin: str = "", user_agent: str = "",
+        granted_at: int | None = None,
+    ) -> None:
+        self.wallet[(holder_id, npub)] = (envelope, expires_at, {
+            "client_label": client_label, "origin": origin, "user_agent": user_agent,
+            "granted_at": int(granted_at if granted_at is not None else time.time()),
+        })
 
     async def envelope(self, holder_id: str, npub: str) -> str | None:
         held = self.wallet.get((holder_id, npub))
@@ -89,8 +96,40 @@ class MemoryHolderStore:
     async def holdings(self, holder_id: str) -> list[dict[str, Any]]:
         return [
             {"npub": n, "expires_at": e}
-            for (h, n), (_, e) in sorted(self.wallet.items()) if h == holder_id
+            for (h, n), (_, e, _) in sorted(self.wallet.items()) if h == holder_id
         ]
+
+    async def list_for_npub(self, npub: str) -> list[dict[str, Any]]:
+        now = time.time()
+        rows = []
+        for (holder_id, held_npub), (_, expires_at, meta) in self.wallet.items():
+            if held_npub != npub or expires_at <= now:
+                continue
+            rows.append({
+                "holder_id": holder_id,
+                "client_label": meta.get("client_label", ""),
+                "origin": meta.get("origin", ""),
+                "user_agent": meta.get("user_agent", ""),
+                "granted_at": int(meta.get("granted_at") or 0),
+                "expires_at": int(expires_at),
+            })
+        rows.sort(key=lambda r: (r["granted_at"], r["holder_id"]))
+        return rows
+
+    async def revoke_wallet_entries(
+        self, npub: str, holder_ids: list[str] | None = None, revoke_all: bool = False,
+    ) -> list[str]:
+        wanted = None if revoke_all else set(holder_ids or [])
+        revoked: list[str] = []
+        keep: dict[tuple[str, str], tuple[str, int, dict[str, Any]]] = {}
+        for key, value in self.wallet.items():
+            holder_id, held_npub = key
+            if held_npub == npub and (revoke_all or holder_id in (wanted or ())):
+                revoked.append(holder_id)
+            else:
+                keep[key] = value
+        self.wallet = keep
+        return revoked
 
     async def release(self, npub: str) -> None:
         self.wallet = {k: v for k, v in self.wallet.items() if k[1] != npub}

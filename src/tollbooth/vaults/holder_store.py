@@ -76,11 +76,33 @@ def schema_statements(t: Any, idx: str) -> list[str]:
             "    npub TEXT NOT NULL,"
             "    envelope_enc TEXT NOT NULL,"
             "    expires_at BIGINT NOT NULL,"
+            "    client_label TEXT NOT NULL DEFAULT '',"
+            "    origin TEXT NOT NULL DEFAULT '',"
+            "    user_agent TEXT NOT NULL DEFAULT '',"
+            "    granted_at BIGINT NOT NULL DEFAULT 0,"
             "    PRIMARY KEY (holder_id, npub)"
             ")"
         ),
+        # Columns added after operators were already provisioned — CREATE TABLE
+        # IF NOT EXISTS never adds columns to a table that exists.
+        f"ALTER TABLE {t('holder_wallet')} ADD COLUMN IF NOT EXISTS client_label TEXT NOT NULL DEFAULT ''",
+        f"ALTER TABLE {t('holder_wallet')} ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT ''",
+        f"ALTER TABLE {t('holder_wallet')} ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT ''",
+        f"ALTER TABLE {t('holder_wallet')} ADD COLUMN IF NOT EXISTS granted_at BIGINT NOT NULL DEFAULT 0",
         f"CREATE INDEX IF NOT EXISTS {idx}idx_holder_wallet_npub ON {t('holder_wallet')}(npub)",
     ]
+
+
+# Caps for the non-secret wallet metadata a patron sees when listing grants.
+CLIENT_LABEL_MAX = 80
+ORIGIN_MAX = 200
+USER_AGENT_MAX = 80
+
+
+def sanitize_wallet_meta(value: str, cap: int) -> str:
+    """Printable, collapsed, length-capped text safe to store and to show."""
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in (value or ""))
+    return " ".join(cleaned.split())[:cap]
 
 
 class HolderStore:
@@ -164,13 +186,38 @@ class HolderStore:
 
     # -- Holders and their wallets ----------------------------------------
 
-    async def hold(self, holder_id: str, npub: str, envelope: str, expires_at: int) -> None:
-        """Put a proven npub's grant envelope in the holder's wallet (replacing any older one)."""
+    async def hold(
+        self,
+        holder_id: str,
+        npub: str,
+        envelope: str,
+        expires_at: int,
+        *,
+        client_label: str = "",
+        origin: str = "",
+        user_agent: str = "",
+        granted_at: int | None = None,
+    ) -> None:
+        """Put a proven npub's grant envelope in the holder's wallet (replacing any older one).
+
+        ``client_label``, ``origin``, ``user_agent`` and ``granted_at`` are
+        non-secret metadata a patron later lists; they never include the
+        envelope, a bearer token, or a token hash.
+        """
         await self._vault._execute(
-            f"INSERT INTO {self._t('holder_wallet')} (holder_id, npub, envelope_enc, expires_at) "
-            "VALUES ($1, $2, $3, $4) ON CONFLICT (holder_id, npub) DO UPDATE "
-            "SET envelope_enc = EXCLUDED.envelope_enc, expires_at = EXCLUDED.expires_at",
-            [holder_id, npub, self._vault._encrypt(envelope), int(expires_at)],
+            f"INSERT INTO {self._t('holder_wallet')} "
+            "(holder_id, npub, envelope_enc, expires_at, client_label, origin, user_agent, granted_at) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (holder_id, npub) DO UPDATE "
+            "SET envelope_enc = EXCLUDED.envelope_enc, expires_at = EXCLUDED.expires_at, "
+            "client_label = EXCLUDED.client_label, origin = EXCLUDED.origin, "
+            "user_agent = EXCLUDED.user_agent, granted_at = EXCLUDED.granted_at",
+            [
+                holder_id, npub, self._vault._encrypt(envelope), int(expires_at),
+                sanitize_wallet_meta(client_label, CLIENT_LABEL_MAX),
+                sanitize_wallet_meta(origin, ORIGIN_MAX),
+                sanitize_wallet_meta(user_agent, USER_AGENT_MAX),
+                int(granted_at if granted_at is not None else time.time()),
+            ],
         )
 
     async def envelope(self, holder_id: str, npub: str) -> str | None:
@@ -190,6 +237,58 @@ class HolderStore:
             [holder_id, int(time.time())],
         )
         return [{"npub": r["npub"], "expires_at": int(r["expires_at"])} for r in rows]
+
+    async def list_for_npub(self, npub: str) -> list[dict[str, Any]]:
+        """Live holder grants for ``npub`` — metadata only, never the envelope.
+
+        Uses ``idx_holder_wallet_npub``. Expired rows are omitted.
+        """
+        rows = await self._rows(
+            f"SELECT holder_id, client_label, origin, user_agent, granted_at, expires_at "
+            f"FROM {self._t('holder_wallet')} "
+            "WHERE npub = $1 AND expires_at > $2 ORDER BY granted_at, holder_id",
+            [npub, int(time.time())],
+        )
+        return [
+            {
+                "holder_id": str(r["holder_id"]),
+                "client_label": str(r.get("client_label") or ""),
+                "origin": str(r.get("origin") or ""),
+                "user_agent": str(r.get("user_agent") or ""),
+                "granted_at": int(r.get("granted_at") or 0),
+                "expires_at": int(r["expires_at"]),
+            }
+            for r in rows
+        ]
+
+    async def revoke_wallet_entries(
+        self,
+        npub: str,
+        holder_ids: list[str] | None = None,
+        revoke_all: bool = False,
+    ) -> list[str]:
+        """Delete matching ``(holder_id, npub)`` wallet rows. Returns the holder ids removed.
+
+        Touches only ``holder_wallet``. Saved third-party credentials in the
+        vault are left alone. ``revoke_all`` drops every wallet row for
+        ``npub``; otherwise only the named holders.
+        """
+        if revoke_all:
+            rows = await self._rows(
+                f"DELETE FROM {self._t('holder_wallet')} WHERE npub = $1 RETURNING holder_id",
+                [npub],
+            )
+            return [str(r["holder_id"]) for r in rows]
+        ids = [h for h in (holder_ids or []) if h]
+        if not ids:
+            return []
+        placeholders = ", ".join(f"${i + 2}" for i in range(len(ids)))
+        rows = await self._rows(
+            f"DELETE FROM {self._t('holder_wallet')} "
+            f"WHERE npub = $1 AND holder_id IN ({placeholders}) RETURNING holder_id",
+            [npub, *ids],
+        )
+        return [str(r["holder_id"]) for r in rows]
 
     async def release(self, npub: str) -> None:
         """Drop npub from every wallet — its grants were revoked."""

@@ -33,9 +33,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 # sha256 of every concern's statements rendered for the test schema "op_test".
-SCHEMA_DIGEST = "3577a60076480424f72429860ff26599c641f1d7f0dc1c81707664d5612940bc"
+SCHEMA_DIGEST = "61ea6da30e83b4b2b749a01eb36575134f7c201f120f89a31d140255881360ea"
 
 Statements = Callable[[Callable[[str], str], str], list[str]]
 

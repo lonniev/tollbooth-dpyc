@@ -195,6 +195,9 @@ REQUEST_PEER_GRANT_UUID              = "f17327d7-ebd9-5aa9-9d48-ff6e09b2f23d"
 RECEIVE_PEER_GRANT_UUID              = "5ba38ae5-7ab2-564c-9bb3-c0ff1a07b602"
 LIST_PEER_GRANTS_UUID                = "1f527646-da88-51dc-89e5-06264d6c1eec"
 REVOKE_PEER_GRANT_UUID               = "acea8098-4919-53cf-8896-fc100d7fd7d2"
+LIST_ACTIVE_GRANTS_UUID              = "f082d784-cc44-57f8-9965-e9bcf476bce0"
+REVOKE_HOLDER_GRANTS_UUID            = "4f65c1da-5fb1-52de-9ceb-5f2b8fb9c164"
+REVOKE_PEER_GRANTS_UUID              = "47e92c6d-4517-5558-9d03-2f693684fad5"
 
 # Oracle delegation
 ORACLE_ABOUT_UUID                    = "0acf5be2-48de-56b1-a3c4-ff3e981f3e80"
@@ -377,6 +380,15 @@ _STANDARD_LIST: list[ToolIdentity] = [
     ToolIdentity(tool_id=REVOKE_PEER_GRANT_UUID, capability="revoke_peer_grant", category="free",
                  title="Revoke peer grant", behavior=DELETES,
                  intent="Withdraw one peer's grant to see and fund a patron's account."),
+    ToolIdentity(tool_id=LIST_ACTIVE_GRANTS_UUID, capability="list_active_grants", category="free",
+                 title="List active grants", behavior=READS,
+                 intent="List a patron's live holder grants and peer grants, without tokens or envelopes."),
+    ToolIdentity(tool_id=REVOKE_HOLDER_GRANTS_UUID, capability="revoke_holder_grants", category="free",
+                 title="Revoke holder grants", behavior=DELETES_REMOTE,
+                 intent="Revoke selected holder grants, or every holder grant, without wiping saved credentials."),
+    ToolIdentity(tool_id=REVOKE_PEER_GRANTS_UUID, capability="revoke_peer_grants", category="free",
+                 title="Revoke peer grants", behavior=DELETES,
+                 intent="Revoke selected peer grants, or every peer grant, for a patron."),
 
     # -- Oracle delegation --
     # Wire-exposed under the operator's `_oracle_` namespace (e.g.

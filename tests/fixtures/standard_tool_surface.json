@@ -33,6 +33,9 @@
       "x_receive_peer_grant",
       "x_list_peer_grants",
       "x_revoke_peer_grant",
+      "x_list_active_grants",
+      "x_revoke_holder_grants",
+      "x_revoke_peer_grants",
       "x_oracle_how_to_join",
       "x_oracle_get_tax_rate",
       "x_oracle_lookup_member",
@@ -80,6 +83,7 @@
       "get_patron_onboarding_status",
       "get_pricing_model",
       "held_identities",
+      "list_active_grants",
       "list_canonical_identities",
       "list_constraint_types",
       "list_coupons",
@@ -108,7 +112,9 @@
       "reset_pricing_model",
       "restore_credits",
       "restore_neon_schema",
+      "revoke_holder_grants",
       "revoke_peer_grant",
+      "revoke_peer_grants",
       "service_status",
       "session_status",
       "set_my_property",
@@ -1069,6 +1075,129 @@
         "annotations": {
           "destructive_hint": false,
           "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List a patron's live holder grants and peer grants. Free.\n\nThe caller proves ``patron_npub`` by a Nostr-signed request or by a\nholder session that holds the proof. Returns wallet metadata only:\nnever a bearer token, token hash, or encrypted envelope.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose grants to list.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_list_active_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "List active grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Revoke selected holder grants, or every holder grant, for a patron. Free.\n\nA Nostr-signed patron request revokes at once. A holder session may\nsign itself out (``holder_ids`` naming only this connection) without\na step-up. Revoking any other holder, or ``revoke_all``, needs a\nfresh Secure Courier confirmation: call once without\n``step_up_nonce`` to send the DM, wait for the patron to reply, then\ncall again with the nonce. Saved third-party credentials stay.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "holder_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Holder ids to drop. Ignored when ``revoke_all`` is true."
+            },
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose holder grants to revoke.",
+              "type": "string"
+            },
+            "revoke_all": {
+              "default": false,
+              "description": "Drop every holder grant for this patron and bump the\nproof-grant revocation watermark.",
+              "type": "boolean"
+            },
+            "step_up_nonce": {
+              "default": "",
+              "description": "The nonce from a prior step-up challenge, once the\npatron has replied.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_revoke_holder_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Revoke holder grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Revoke selected peer grants, or every peer grant, for a patron. Free.\n\nBatch wrapper over the same store ``revoke_peer_grant`` uses. The\ncaller must prove ``patron_npub``. ``revoke_peer_grant`` remains the\none-peer path a peer may also call to drop its own grant.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose peer grants to revoke.",
+              "type": "string"
+            },
+            "peer_npubs": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Peer npubs to drop. Ignored when ``revoke_all`` is true."
+            },
+            "revoke_all": {
+              "default": false,
+              "description": "Drop every peer grant this patron has issued here.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_revoke_peer_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Revoke peer grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
           "open_world_hint": true,
           "read_only_hint": true
         },
@@ -1898,6 +2027,9 @@
       "x_receive_peer_grant",
       "x_list_peer_grants",
       "x_revoke_peer_grant",
+      "x_list_active_grants",
+      "x_revoke_holder_grants",
+      "x_revoke_peer_grants",
       "x_oracle_how_to_join",
       "x_oracle_get_tax_rate",
       "x_oracle_lookup_member",
@@ -1948,6 +2080,7 @@
       "get_patron_onboarding_status",
       "get_pricing_model",
       "held_identities",
+      "list_active_grants",
       "list_canonical_identities",
       "list_constraint_types",
       "list_coupons",
@@ -1978,7 +2111,9 @@
       "reset_pricing_model",
       "restore_credits",
       "restore_neon_schema",
+      "revoke_holder_grants",
       "revoke_peer_grant",
+      "revoke_peer_grants",
       "service_status",
       "session_status",
       "set_my_property",
@@ -3101,6 +3236,129 @@
           "type": "object"
         },
         "title": "Revoke peer grant"
+      },
+      {
+        "annotations": {
+          "destructive_hint": false,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": true
+        },
+        "description": "List a patron's live holder grants and peer grants. Free.\n\nThe caller proves ``patron_npub`` by a Nostr-signed request or by a\nholder session that holds the proof. Returns wallet metadata only:\nnever a bearer token, token hash, or encrypted envelope.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose grants to list.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_list_active_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "List active grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": true,
+          "read_only_hint": false
+        },
+        "description": "Revoke selected holder grants, or every holder grant, for a patron. Free.\n\nA Nostr-signed patron request revokes at once. A holder session may\nsign itself out (``holder_ids`` naming only this connection) without\na step-up. Revoking any other holder, or ``revoke_all``, needs a\nfresh Secure Courier confirmation: call once without\n``step_up_nonce`` to send the DM, wait for the patron to reply, then\ncall again with the nonce. Saved third-party credentials stay.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "holder_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Holder ids to drop. Ignored when ``revoke_all`` is true."
+            },
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose holder grants to revoke.",
+              "type": "string"
+            },
+            "revoke_all": {
+              "default": false,
+              "description": "Drop every holder grant for this patron and bump the\nproof-grant revocation watermark.",
+              "type": "boolean"
+            },
+            "step_up_nonce": {
+              "default": "",
+              "description": "The nonce from a prior step-up challenge, once the\npatron has replied.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_revoke_holder_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Revoke holder grants"
+      },
+      {
+        "annotations": {
+          "destructive_hint": true,
+          "idempotent_hint": true,
+          "open_world_hint": false,
+          "read_only_hint": false
+        },
+        "description": "Revoke selected peer grants, or every peer grant, for a patron. Free.\n\nBatch wrapper over the same store ``revoke_peer_grant`` uses. The\ncaller must prove ``patron_npub``. ``revoke_peer_grant`` remains the\none-peer path a peer may also call to drop its own grant.",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "patron_npub": {
+              "default": "",
+              "description": "Required. The patron whose peer grants to revoke.",
+              "type": "string"
+            },
+            "peer_npubs": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Peer npubs to drop. Ignored when ``revoke_all`` is true."
+            },
+            "revoke_all": {
+              "default": false,
+              "description": "Drop every peer grant this patron has issued here.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "name": "x_revoke_peer_grants",
+        "output_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Revoke peer grants"
       },
       {
         "annotations": {

@@ -4701,6 +4701,7 @@ def register_standard_tools(
         courier,
         credentials,
         credits,
+        grants,
         identities,
         nostr_profile,
         oauth,
@@ -4764,6 +4765,7 @@ def register_standard_tools(
     oauth.register(mcp, rt, tool)
     proof.register(mcp, rt, tool, service_name=service_name)
     peer.register(mcp, rt, tool, service_name=service_name)
+    grants.register(mcp, rt, tool, service_name=service_name)
     oracle.register(mcp, rt, tool, slug=slug)
     pricing.register(mcp, rt, tool, service_name=service_name)
     adoption.register(mcp, rt, tool)
