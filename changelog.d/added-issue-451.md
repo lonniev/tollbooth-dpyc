@@ -1,0 +1,1 @@
+- Shared NeonVault domain-persistence helper at `tollbooth.neon_persistence` (`NeonPersistence` with `get_vault` / `qualify` / `execute` / `fetch` / `fetchrow` / `executemany`, plus the historical `_get_vault` / `_qualify` aliases). Operators (taxsort, optionality, excalibur) import it instead of duplicating the lazy-vault + bare-table-qualify boilerplate.
