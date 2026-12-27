@@ -65,6 +65,54 @@ async def test_ask_default_effort_sends_none_and_plain_system(monkeypatch):
     assert body["tools"][0]["name"] == "web_search" and body["tools"][0]["max_uses"] == 2
 
 
+async def test_ask_can_send_caller_tools_and_omit_system(monkeypatch):
+    seen: list[dict] = []
+    _client_answering(monkeypatch, 200, ANSWER, seen)
+    tools = [
+        {"type": "web_search_20260209", "name": "web_search", "max_uses": 3},
+        {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 3, "allowed_domains": ["a.com"]},
+    ]
+    await ask(KEY, system=None, user="ping", max_tokens=1, model="vendor/small",
+              tools=tools, timeout_s=12.0, clamp_timeout_bounds=False)
+    body = seen[0]["json"]
+    assert "system" not in body
+    assert body["tools"] == tools
+    assert body["max_tokens"] == 1
+
+
+async def test_ask_can_accept_a_200_that_is_not_an_object(monkeypatch):
+    seen: list[dict] = []
+    _client_answering(monkeypatch, 200, ["not", "an", "object"], seen)
+    data = await ask(KEY, system=None, user="ping", max_tokens=1, model="vendor/small",
+                     require_object=False)
+    assert data == {}
+
+
+async def test_ask_status_errors_keep_the_http_status(monkeypatch):
+    seen: list[dict] = []
+    _client_answering(monkeypatch, 402, {"error": {"message": "Insufficient credits"}}, seen)
+    with pytest.raises(httpx.HTTPStatusError) as ei:
+        await ask(KEY, system="S", user="U", max_tokens=100, model="vendor/small",
+                  http_errors="status")
+    assert ei.value.response.status_code == 402
+
+
+async def test_ask_timeout_ceiling_can_exceed_the_default_cap(monkeypatch):
+    seen: list[dict] = []
+    captured: dict[str, Any] = {}
+    _client_answering(monkeypatch, 200, ANSWER, seen)
+    real = llm_call.httpx.AsyncClient
+
+    def factory(**kw: Any) -> httpx.AsyncClient:
+        captured["timeout"] = kw.get("timeout")
+        return real(**kw)
+
+    monkeypatch.setattr(llm_call.httpx, "AsyncClient", factory)
+    await ask(KEY, system="S", user="U", max_tokens=100, model="vendor/small",
+              timeout_s=1800.0, timeout_max_seconds=1800.0)
+    assert captured["timeout"] == 1800.0
+
+
 async def test_an_unfunded_provider_is_a_refund_without_the_key(monkeypatch, caplog):
     seen: list[dict] = []
     _client_answering(monkeypatch, 402, {"error": {"message": "Insufficient credits"}}, seen)
