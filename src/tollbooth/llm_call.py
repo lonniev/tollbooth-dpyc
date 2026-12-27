@@ -50,35 +50,63 @@ class LlmAnswerError(ValueError):
 async def ask(
     api_key: str,
     *,
-    system: str,
+    system: str | None,
     user: str,
     max_tokens: int,
     model: str = TIER_WRITER,
     effort: str = "default",
     searches: int = 0,
+    tools: list[dict[str, Any]] | None = None,
     cache_system: bool = False,
     timeout_s: float = 90.0,
+    timeout_max_seconds: float | None = None,
+    clamp_timeout_bounds: bool = True,
+    http_errors: str = "answer",
+    require_object: bool = True,
     purpose: str = "LLM",
 ) -> dict[str, Any]:
     """One generation, and the raw JSON it answered with.
 
     ``model`` is a tier or a ``vendor/model`` slug: the operator's property for this
     use. ``searches`` above 0 lets the model search the web that many rounds.
-    ``cache_system`` marks the system prompt for the provider's prompt cache, so a
-    fixed prompt sent again is billed as a cache read. ``purpose`` names the use in
-    the log lines, which carry token counts and never the prompt or the key.
+    ``tools`` replaces that default list when the caller needs ``web_fetch`` or
+    another server-side tool. ``cache_system`` marks the system prompt for the
+    provider's prompt cache, so a fixed prompt sent again is billed as a cache
+    read. ``system=None`` omits the system field, which a 1-token funding probe
+    uses. ``timeout_max_seconds`` is the caller's ceiling; omit it and the
+    requested timeout is its own ceiling. ``clamp_timeout_bounds=False`` keeps a
+    short probe timeout instead of raising it to the 30s floor. ``http_errors``
+    is ``answer`` (raise :class:`LlmAnswerError`) or ``status`` (raise
+    ``httpx.HTTPStatusError`` so a caller that classifies refunds from the
+    status can keep doing that). ``require_object=False`` treats any HTTP 200
+    as success even when the body is not a JSON object, which a funding probe
+    uses. ``purpose`` names the use in the log lines, which carry token counts
+    and never the prompt or the key.
     """
-    from tollbooth.telemetry import llm_system_for_endpoint, record_llm
+    from tollbooth.telemetry import declare_llm_endpoint, llm_system_for_endpoint, record_llm
 
+    if http_errors not in {"answer", "status"}:
+        raise ValueError("http_errors must be 'answer' or 'status'")
     route = resolve_route(api_key=api_key, model=model_for(model))
+    declare_llm_endpoint(route.endpoint)
+    request_tools = tools
+    if request_tools is None and searches > 0:
+        request_tools = [web_search_tool(searches)]
+    ceiling = timeout_max_seconds if timeout_max_seconds is not None else timeout_s
     req = build_messages_request(
-        route, system=system, user=user, max_tokens=max_tokens,
-        tools=[web_search_tool(searches)] if searches > 0 else None,
-        timeout_seconds=timeout_s, timeout_max_seconds=timeout_s,
+        route, system=system or "", user=user, max_tokens=max_tokens,
+        tools=request_tools,
+        timeout_seconds=timeout_s, timeout_max_seconds=ceiling,
     )
+    if system is None:
+        req["json"].pop("system", None)
+    if not clamp_timeout_bounds:
+        req["timeout"] = float(timeout_s)
     if effort in EFFORTS and effort != "default":
         req["json"]["output_config"] = {"effort": effort}
     if cache_system:
+        if system is None:
+            raise ValueError("cache_system requires a system prompt")
         req["json"]["system"] = [
             {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}},
         ]
@@ -95,10 +123,18 @@ async def ask(
             situation = llm_failure_situation(status=resp.status_code, body=body)
             logger.warning("%s refused: HTTP %s %s (%s)", purpose, resp.status_code,
                            situation.error_code, error_message(body)[:200])
+            if http_errors == "status":
+                resp.raise_for_status()
             raise LlmAnswerError(situation.message)
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
         if not isinstance(data, dict):
-            raise LlmAnswerError("The AI provider answered with something unreadable. No fare was charged.")
+            if not require_object and resp.status_code < 400:
+                data = {}
+            else:
+                raise LlmAnswerError("The AI provider answered with something unreadable. No fare was charged.")
         usage = usage_of(data)
         logger.info("%s: %s", purpose, usage)
         record_llm(

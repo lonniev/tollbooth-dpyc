@@ -51,6 +51,10 @@ _otlp_warned = False
 _demand_minute: dict[str, int] = {}
 _demand_hour: dict[str, int] = {}
 _demand_minute_key: str = ""
+# Hosts an operator uses even before this process has called them. Pricing
+# Studio draws Layer 1 vendor edges from ``http.hosts``, so a declared host
+# with a zero count is enough for the uses edge to appear after a recycle.
+_declared_http_hosts: set[str] = set()
 
 
 def enabled() -> bool:
@@ -90,6 +94,36 @@ def reset_for_tests() -> None:
         _demand_minute.clear()
         _demand_hour.clear()
         _demand_minute_key = ""
+        _declared_http_hosts.clear()
+
+
+def declare_http_host(host: str) -> None:
+    """Publish ``host`` on the next snapshot even before this process calls it.
+
+    Pricing Studio's Layer 1 vendor edges are read from ``telemetry.http.hosts``.
+    A declared host with ``count: 0`` is a uses edge, not a billed call.
+    """
+    cleaned = (host or "").strip().lower()
+    if not cleaned:
+        return
+    with _lock:
+        _declared_http_hosts.add(cleaned)
+
+
+def declare_llm_endpoint(endpoint: str | None = None) -> str:
+    """Declare the host of the configured model-router endpoint.
+
+    Defaults to ``tollbooth.llm_route``'s endpoint (OpenRouter unless
+    ``TOLLBOOTH_LLM_ENDPOINT`` overrides it). Returns the host that was declared,
+    or ``""`` when the URL has none.
+    """
+    from tollbooth.llm_route import DEFAULT_ENDPOINT, ENV_ENDPOINT
+
+    url = endpoint or os.environ.get(ENV_ENDPOINT) or DEFAULT_ENDPOINT
+    host = (urlparse(url).hostname or "").lower()
+    if host:
+        declare_http_host(host)
+    return host
 
 
 def llm_system_for_endpoint(endpoint: str) -> str:
@@ -226,6 +260,7 @@ def snapshot() -> dict[str, Any]:
     empty = _empty_metrics()
     if not _enabled or _reader is None:
         empty["demand"] = _demand_snapshot()
+        empty["http"] = _merge_declared_hosts(empty["http"])
         return {
             "enabled": False,
             "otlp": False,
@@ -240,7 +275,7 @@ def snapshot() -> dict[str, Any]:
         "tools": _tools_snapshot(collected),
         "demand": _demand_snapshot(),
         "llm": _llm_snapshot(collected),
-        "http": _http_snapshot(collected),
+        "http": _merge_declared_hosts(_http_snapshot(collected)),
         "db": _db_snapshot(collected),
         "jobs": _jobs_snapshot(collected),
         "process": stats,
@@ -649,6 +684,16 @@ def _http_snapshot(points: list[tuple[str, dict[str, Any], Any]]) -> dict[str, A
             slot["sum"] = float(slot["sum"]) + float(getattr(point, "sum", 0.0) or 0.0) / 1000.0
         else:
             _hist_add(slot, point)
+    return {"hosts": hosts}
+
+
+def _merge_declared_hosts(http: dict[str, Any]) -> dict[str, Any]:
+    """Keep observed hosts and add declared ones that have not been called yet."""
+    hosts = dict(http.get("hosts") or {})
+    with _lock:
+        declared = tuple(sorted(_declared_http_hosts))
+    for host in declared:
+        hosts.setdefault(host, _empty_hist())
     return {"hosts": hosts}
 
 

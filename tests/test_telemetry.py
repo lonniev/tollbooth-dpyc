@@ -135,6 +135,39 @@ def test_records_paid_tool_debit_and_demand():
 
 
 @pytest.mark.skipif(not SDK_AVAILABLE, reason="[telemetry] extra not installed")
+def test_snapshot_omits_llm_hosts_until_a_call_or_declaration():
+    """Layer 1 vendor edges are process-lifetime HTTP observations.
+
+    Until an operator calls the model router, or declares that host, Pricing
+    Studio has nothing to attach an OpenRouter edge to — even though the
+    default ``llm_route`` endpoint is openrouter.ai.
+    """
+    snap = telemetry.snapshot()
+    assert "openrouter.ai" not in snap["http"]["hosts"]
+    assert snap["llm"]["by_system"] == {}
+
+
+@pytest.mark.skipif(not SDK_AVAILABLE, reason="[telemetry] extra not installed")
+def test_declared_llm_endpoint_appears_before_any_call():
+    host = telemetry.declare_llm_endpoint()
+    assert host == "openrouter.ai"
+    snap = telemetry.snapshot()
+    assert snap["http"]["hosts"]["openrouter.ai"] == {"count": 0, "sum": 0.0}
+    status = _status()
+    assert "openrouter.ai" in status["telemetry"]["http"]["hosts"]
+
+
+@pytest.mark.skipif(not SDK_AVAILABLE, reason="[telemetry] extra not installed")
+def test_declared_host_does_not_erase_an_observed_count():
+    telemetry.declare_http_host("openrouter.ai")
+    telemetry.declare_http_host("OpenRouter.ai")
+    snap = telemetry.snapshot()
+    assert list(snap["http"]["hosts"]) == ["openrouter.ai"]
+    telemetry.declare_http_host("")
+    telemetry.declare_http_host("   ")
+
+
+@pytest.mark.skipif(not SDK_AVAILABLE, reason="[telemetry] extra not installed")
 def test_llm_usage_preserves_cached_input_accounting():
     data = {
         "model": "anthropic/claude-haiku",
