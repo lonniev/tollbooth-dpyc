@@ -68,9 +68,10 @@ async def ask(
     fixed prompt sent again is billed as a cache read. ``purpose`` names the use in
     the log lines, which carry token counts and never the prompt or the key.
     """
-    from tollbooth.telemetry import llm_system_for_endpoint, record_llm
+    from tollbooth.telemetry import declare_llm_endpoint, llm_system_for_endpoint, record_llm
 
     route = resolve_route(api_key=api_key, model=model_for(model))
+    declare_llm_endpoint(route.endpoint)
     req = build_messages_request(
         route, system=system, user=user, max_tokens=max_tokens,
         tools=[web_search_tool(searches)] if searches > 0 else None,

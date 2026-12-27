@@ -51,6 +51,8 @@ async def test_ask_sends_effort_and_a_cached_system_block(monkeypatch, caplog):
     # The key goes in the header and nowhere in the log; nor do the prompts.
     assert seen[0]["headers"]["x-api-key"] == KEY
     assert KEY not in caplog.text and "FIXED PROMPT" not in caplog.text and "an idea" not in caplog.text
+    from tollbooth import telemetry
+    assert "openrouter.ai" in telemetry.snapshot()["http"]["hosts"]
 
 
 async def test_ask_default_effort_sends_none_and_plain_system(monkeypatch):
