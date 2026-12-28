@@ -1,1 +1,0 @@
-- Shared Nostr wake signals live in `tollbooth.wake`. A service publishes one replaceable kind-30078 event and subscribers are pushed the wake, including an optional public coordination payload, so ChartRemotely and BeesKnees can wait on relays instead of polling a database.

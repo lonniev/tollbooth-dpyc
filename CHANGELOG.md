@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.148.0] — 2026-12-28
+
+### Added
+
+- Shared Nostr wake signals live in `tollbooth.wake`. A service publishes one replaceable kind-30078 event and subscribers are pushed the wake, including an optional public coordination payload, so ChartRemotely and BeesKnees can wait on relays instead of polling a database.
+
 ## [0.147.0] — 2026-12-27
 
 ### Added
