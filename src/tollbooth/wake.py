@@ -707,18 +707,24 @@ class WakeListener:
         loop.call_later(delay, self._fire_due, signal.event_id)
 
     def _fire_due(self, event_id: str) -> None:
-        signal = self._pending_due.pop(event_id, None)
+        signal = self._pending_due.get(event_id)
         if signal is None or self._stop.is_set():
             return
+        clock = self._clock()
         verified = verify_wake(
             signal.event,
             operator_pubkey=self.operator_pubkey,
             topic=self.topic,
-            now=self._clock(),
-            check_due=self.check_due,
+            now=clock,
+            check_due=False,
         )
         if verified is None:
+            self._pending_due.pop(event_id, None)
             return
+        if self.check_due and verified.due_at is not None and verified.due_at > clock:
+            self._schedule_due(verified, max(0.05, verified.due_at - clock))
+            return
+        self._pending_due.pop(event_id, None)
         if not self._seen.add_if_new(verified.event_id):
             return
         self._enqueue(verified)

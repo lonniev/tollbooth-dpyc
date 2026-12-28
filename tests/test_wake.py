@@ -700,13 +700,20 @@ class TestWakeListener:
         def on_wake(signal: WakeSignal) -> None:
             seen.append(signal)
 
-        now = time.time()
+        class FakeClock:
+            def __init__(self, t: float) -> None:
+                self.t = t
+
+            def __call__(self) -> float:
+                return self.t
+
+        clock = FakeClock(float(CREATED_AT))
         event = build_wake_event(
             key.nsec,
             TOPIC,
-            expires_at=int(now) + 600,
-            due_at=int(now) + 1,
-            created_at=int(now),
+            expires_at=CREATED_AT + 600,
+            due_at=CREATED_AT + 1,
+            created_at=CREATED_AT,
             payload={"reason": "later"},
         )
         async with WakeListener(
@@ -718,14 +725,17 @@ class TestWakeListener:
             reconnect_min=0.05,
             reconnect_max=0.2,
             check_due=True,
+            now=clock,
         ):
             await asyncio.sleep(0.1)
             relay.store(event)
             await relay._fanout(event)
             await asyncio.sleep(0.3)
             assert seen == []
+            clock.t = float(CREATED_AT + 1)
             await _wait_for(lambda: len(seen) == 1, timeout=3.0)
             assert seen[0].payload == {"reason": "later"}
+            assert seen[0].due_at == CREATED_AT + 1
 
     async def test_idle_socket_is_pinged(self, relay: LocalNostrRelay):
         key = _key()
