@@ -194,6 +194,27 @@ except ImportError:
     NotificationPreferences = None  # type: ignore[assignment,misc]
 
 try:
+    from tollbooth.wake import (
+        WAKE_KIND,
+        WakeListener,
+        WakeSignal,
+        build_wake_event,
+        parse_wake_payload,
+        publish_wake,
+        read_wake,
+        verify_wake,
+    )
+except ImportError:
+    WAKE_KIND = None  # type: ignore[assignment,misc]
+    WakeListener = None  # type: ignore[assignment,misc]
+    WakeSignal = None  # type: ignore[assignment,misc]
+    build_wake_event = None  # type: ignore[assignment,misc]
+    parse_wake_payload = None  # type: ignore[assignment,misc]
+    publish_wake = None  # type: ignore[assignment,misc]
+    read_wake = None  # type: ignore[assignment,misc]
+    verify_wake = None  # type: ignore[assignment,misc]
+
+try:
     from tollbooth.x402_client import X402Client, x402_wallet_template
 except ImportError:
     X402Client = None  # type: ignore[assignment,misc]
@@ -292,6 +313,7 @@ __all__ = [
     "PROOF_GRANT_TAG",
     "STANDARD_IDENTITIES",
     "UNDERSTOOD_PROTOCOLS",
+    "WAKE_KIND",
     # Actor Protocols
     "ActorRole",
     "AsyncJobSituation",
@@ -386,6 +408,8 @@ __all__ = [
     "UserLedger",
     "VaultBackend",
     "VaultCipher",
+    "WakeListener",
+    "WakeSignal",
     "WebSearchError",
     "X402Client",
     "async_validate_operator_tools",
@@ -394,6 +418,7 @@ __all__ = [
     "build_note_event",
     "build_profile_metadata_event",
     "build_relay_list_event",
+    "build_wake_event",
     "capability_uuid",
     "classify_llm_failure",
     "classify_upstream_payment",
@@ -413,9 +438,12 @@ __all__ = [
     "llm_model_property",
     "make_slug_tool",
     "model_for",
+    "parse_wake_payload",
     "passages",
     "probe_relay_liveness",
     "publish_event",
+    "publish_wake",
+    "read_wake",
     "resolve_npub",
     "resolve_oracle_service",
     "resolve_relays",
@@ -436,6 +464,7 @@ __all__ = [
     "verify_peer_grant",
     "verify_proof_grant",
     "verify_request_signature",
+    "verify_wake",
     "web_fetch_tool",
     "web_search_tool",
     "x402_wallet_template",
