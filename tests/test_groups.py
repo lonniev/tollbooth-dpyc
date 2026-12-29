@@ -88,6 +88,23 @@ class MemoryGroupStore:
         page = rows[skip: skip + size]
         return {"groups": page, "total": len(rows), "limit": size, "offset": skip}
 
+    async def list_invites_for(self, member_npub, *, limit=20, offset=0):
+        size, skip = page_bounds(limit, offset)
+        now = int(time.time())
+        rows = []
+        for (gid, npub), m in self.members.items():
+            if npub != member_npub or m["status"] != "invited" or m["expires_at"] <= now:
+                continue
+            if gid not in self.groups:
+                continue
+            rows.append({
+                "group_id": gid, "role": m["role"], "status": m["status"],
+                "invited_by": m["invited_by"], "expires_at": m["expires_at"],
+                "owner_npub": self.groups[gid]["owner_npub"],
+            })
+        rows.sort(key=lambda r: r["group_id"])
+        return {"invites": rows[skip: skip + size], "total": len(rows), "limit": size, "offset": skip}
+
     async def put_invite(self, group_id, member_npub, *, role, invited_by, expires_at):
         current = self.members.get((group_id, member_npub))
         if current and current["status"] == "active" and current["expires_at"] > time.time():
@@ -416,6 +433,38 @@ async def test_a_peer_grant_does_not_pass_the_group_gate(setup):
 
 
 @pytest.mark.asyncio
+async def test_create_owned_group_keeps_a_chosen_id(setup):
+    rt, _, owner, _, _ = setup
+    from tollbooth.tools.groups import create_owned_group
+    created = await create_owned_group(rt, owner, "Ashcombe", "family_office", group_id="off_ashcombe")
+    assert created["group_id"] == "off_ashcombe"
+    assert created["owner_npub"] == owner
+    again = await create_owned_group(rt, owner, "Ashcombe", group_id="off_ashcombe")
+    assert again["group_id"] == "off_ashcombe"
+    member = await rt.groups.get_member("off_ashcombe", owner)
+    assert member is not None and member["role"] == "principal" and member["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_list_my_group_invites_pages(setup):
+    rt, _, owner, steward, staff = setup
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    tools = _register(rt)
+    first = (await tools["create_group"](npub=owner, name="One"))["group"]["group_id"]
+    second = (await tools["create_group"](npub=owner, name="Two"))["group"]["group_id"]
+    await rt.groups.put_invite(first, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
+    await rt.groups.put_invite(second, steward, role="staff", invited_by=owner, expires_at=int(time.time()) + 60)
+    page = await tools["list_my_group_invites"](npub=steward, limit=1, offset=0)
+    assert page["success"] and page["total"] == 2 and len(page["invites"]) == 1
+    rest = await tools["list_my_group_invites"](npub=steward, limit=1, offset=1)
+    assert rest["success"] and len(rest["invites"]) == 1
+    assert {page["invites"][0]["group_id"], rest["invites"][0]["group_id"]} == {first, second}
+    empty = await tools["list_my_group_invites"](npub=staff, limit=20, offset=0)
+    assert empty["success"] is False
+
+
+@pytest.mark.asyncio
 async def test_list_groups_paginates(setup):
     rt, _, owner, _, _ = setup
     await _hold(rt, owner)
@@ -533,6 +582,21 @@ class _GroupFakeVault:
         if sql.startswith("SELECT group_id, owner_npub, kind, data_enc, created_at FROM groups"):
             row = self.groups.get(params[0])
             return {"rows": [row] if row else []}
+        if "SELECT COUNT(*) AS invited FROM group_members m" in sql:
+            member, status, now = params
+            n = sum(
+                1 for (gid, npub), m in self.members.items()
+                if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups
+            )
+            return {"rows": [{"invited": n}]}
+        if sql.startswith("SELECT m.group_id, m.role, m.status, m.invited_by, m.expires_at, g.owner_npub"):
+            member, status, now, limit, offset = params
+            rows = []
+            for (gid, npub), m in self.members.items():
+                if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups:
+                    rows.append({**m, "owner_npub": self.groups[gid]["owner_npub"]})
+            rows.sort(key=lambda r: r["group_id"])
+            return {"rows": rows[offset: offset + limit]}
         if "SELECT COUNT(*) AS n FROM group_members m" in sql:
             member, status, now = params
             n = sum(
@@ -637,6 +701,10 @@ async def test_neon_group_store_pages_and_hides_envelopes():
     assert "envelope" not in listed["members"][0]
     page = await store.list_for_member(member, limit=20, offset=0)
     assert page["total"] == 1 and page["groups"][0]["role"] == "staff"
+    await store.put_invite("g1", "npub1invitee", role="staff", invited_by=owner, expires_at=int(time.time()) + 60)
+    invites = await store.list_invites_for("npub1invitee", limit=1, offset=0)
+    assert invites["total"] == 1 and invites["invites"][0]["group_id"] == "g1"
+    assert invites["invites"][0]["owner_npub"] == owner
     row = await store.get_member("g1", member)
     assert row is not None and row["envelope"] == "member-env"
     assert await store.remove_member("g1", member)

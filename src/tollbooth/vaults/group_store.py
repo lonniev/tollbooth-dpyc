@@ -145,6 +145,40 @@ class GroupStore:
         groups = [{**self._group_row(r), "role": r["role"]} for r in rows]
         return {"groups": groups, "total": total, "limit": size, "offset": skip}
 
+    async def list_invites_for(
+        self, member_npub: str, *, limit: int = DEFAULT_PAGE, offset: int = 0,
+    ) -> dict[str, Any]:
+        """One page of pending invites waiting for *member_npub*."""
+        size, skip = page_bounds(limit, offset)
+        now = int(time.time())
+        counted = await self._rows(
+            f"SELECT COUNT(*) AS invited FROM {self._t('group_members')} m "
+            f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
+            "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3",
+            [member_npub, "invited", now],
+        )
+        total = int(counted[0]["invited"]) if counted else 0
+        rows = await self._rows(
+            f"SELECT m.group_id, m.role, m.status, m.invited_by, m.expires_at, g.owner_npub "
+            f"FROM {self._t('group_members')} m "
+            f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
+            "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3 "
+            "ORDER BY m.group_id LIMIT $4 OFFSET $5",
+            [member_npub, "invited", now, size, skip],
+        )
+        invites = [
+            {
+                "group_id": r["group_id"],
+                "role": r["role"],
+                "status": r["status"],
+                "invited_by": r.get("invited_by") or "",
+                "expires_at": int(r["expires_at"]),
+                "owner_npub": r["owner_npub"],
+            }
+            for r in rows
+        ]
+        return {"invites": invites, "total": total, "limit": size, "offset": skip}
+
     async def put_invite(
         self, group_id: str, member_npub: str, *, role: str, invited_by: str, expires_at: int,
     ) -> bool:
