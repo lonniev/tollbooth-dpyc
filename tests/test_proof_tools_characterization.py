@@ -12,6 +12,7 @@ NOT a redesign — every assertion captures existing behavior verbatim.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -196,6 +197,30 @@ async def test_match_holds_the_grant_and_never_returns_it(patron):
     # matched DM popped without a NACK; confirmation DM sent
     assert ex.popped == [("e1", False)]
     assert ex.sent_dms and "confirmed" in ex.sent_dms[0]
+
+
+@pytest.mark.asyncio
+async def test_a_two_hour_grant_wallet_expiry_is_issue_time_plus_7200(patron, monkeypatch):
+    issued = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: float(issued))
+    nonce = "bold-hawk-42"
+    ex = FakeExchange(candidates=[{
+        "id": "e1", "_relay": PIN, **SIGNED,
+        "_plaintext": _delimited(nonce=nonce),
+    }])
+    rt, _ = _runtime_with_exchange(ex)
+    tools = _register(rt)
+
+    r = await tools["receive_npub_proof"](patron_npub=patron, nonce=nonce)
+
+    assert r["success"] is True
+    assert r["expires_in_seconds"] == 7200
+    _envelope, expires_at, meta = rt.wallet.wallet[(HOLDER, patron)]
+    assert meta["granted_at"] == issued
+    assert expires_at == issued + 7200
+    held = json.loads(await rt.wallet.envelope(HOLDER, patron))
+    tags = {t[0]: t[1] for t in held["grant"]["tags"]}
+    assert int(tags["expiration"]) == issued + 7200
 
 
 @pytest.mark.asyncio
