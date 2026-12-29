@@ -212,6 +212,21 @@ REMOVE_GROUP_MEMBER_UUID             = "296cda21-0396-51be-a059-010cb3c9075f"
 LIST_GROUP_MEMBERS_UUID              = "addcf01d-9998-5945-81b9-b7417c469d84"
 DISSOLVE_GROUP_UUID                  = "55114b25-06ee-5fcb-a635-5d26354b50e0"
 
+# Teams: opt-in. Registered with the group aliases when a policy is set.
+CREATE_TEAM_UUID                     = "848603ce-6c64-5067-a8db-aed679ec1d9c"
+GET_TEAM_UUID                        = "2ad2e135-7783-5284-97da-24e78f56f98a"
+LIST_TEAMS_UUID                      = "84b2999f-ac87-5d14-9e8e-90c352b26b4c"
+INVITE_TEAM_MEMBER_UUID              = "7dbd1fb0-aab1-5e8d-9e79-913098e45687"
+ACCEPT_TEAM_INVITE_UUID              = "c41d1502-f463-5e0e-9f4c-546c36bf054a"
+DECLINE_TEAM_INVITE_UUID             = "6ab15203-03c4-5437-85c3-17e8e226c6fb"
+LIST_MY_TEAM_INVITES_UUID            = "cef56002-3d62-5521-b7b0-99a13696d2af"
+UPDATE_TEAM_MEMBER_UUID              = "98e3113b-9dce-5cb7-9af7-5bbfb999bb19"
+LIST_TEAM_MEMBERS_UUID               = "8b3f5b64-e422-56bb-bf56-6b59d90bdcc7"
+REMOVE_TEAM_MEMBER_UUID              = "cefbf918-45ce-51b7-9302-e649765f8c4f"
+LEAVE_TEAM_UUID                      = "1d089814-e292-5741-b2f1-f793c459b887"
+DISSOLVE_TEAM_UUID                   = "ab0d0fd4-1f0d-5fd6-a9e9-b901314cac4d"
+TRANSFER_TEAM_UUID                   = "1a8baddd-f6bb-52a5-80fd-cb44e85401fb"
+
 # Oracle delegation
 ORACLE_ABOUT_UUID                    = "0acf5be2-48de-56b1-a3c4-ff3e981f3e80"
 ORACLE_GET_TAX_RATE_UUID             = "290f77f4-6a6c-5aa1-b2a9-382cb50dc687"
@@ -597,4 +612,50 @@ _GROUP_LIST = [
 
 GROUP_IDENTITIES: dict[str, ToolIdentity] = {
     ti.tool_id: ti for ti in _GROUP_LIST
+}
+
+_TEAM_LIST = [
+    ToolIdentity(tool_id=CREATE_TEAM_UUID, capability="create_team", category="free",
+                 title="Create team", behavior=CREATES,
+                 intent="Create a team the caller owns and join it in the owner role."),
+    ToolIdentity(tool_id=LIST_TEAMS_UUID, capability="list_teams", category="free",
+                 title="List teams", behavior=READS,
+                 intent="List one page of teams the caller belongs to, with your_roles."),
+    ToolIdentity(tool_id=LIST_MY_TEAM_INVITES_UUID, capability="list_my_team_invites", category="free",
+                 title="List my team invites", behavior=READS,
+                 intent="List one page of team invites waiting for the caller."),
+    ToolIdentity(tool_id=GET_TEAM_UUID, capability="get_team", category="free",
+                 title="Get team", behavior=READS,
+                 intent="Read one team the caller belongs to, with roles and capabilities."),
+    ToolIdentity(tool_id=INVITE_TEAM_MEMBER_UUID, capability="invite_team_member", category="free",
+                 title="Invite team member", behavior=CREATES_REMOTE,
+                 intent="Invite an npub to a team in a named role, by Secure Courier DM."),
+    ToolIdentity(tool_id=ACCEPT_TEAM_INVITE_UUID, capability="accept_team_invite", category="free",
+                 title="Accept team invite", behavior=CONSUMES_REMOTE,
+                 intent="Collect the invitee's signed approval and record the membership."),
+    ToolIdentity(tool_id=DECLINE_TEAM_INVITE_UUID, capability="decline_team_invite", category="free",
+                 title="Decline team invite", behavior=DELETES,
+                 intent="Decline an open invite to a team."),
+    ToolIdentity(tool_id=LEAVE_TEAM_UUID, capability="leave_team", category="free",
+                 title="Leave team", behavior=DELETES,
+                 intent="Leave a team the caller belongs to."),
+    ToolIdentity(tool_id=REMOVE_TEAM_MEMBER_UUID, capability="remove_team_member", category="free",
+                 title="Remove team member", behavior=DELETES_REMOTE,
+                 intent="Remove another member from a team; a holder session steps up first."),
+    ToolIdentity(tool_id=LIST_TEAM_MEMBERS_UUID, capability="list_team_members", category="free",
+                 title="List team members", behavior=READS,
+                 intent="List one page of a team's members, with the caller's your_roles."),
+    ToolIdentity(tool_id=DISSOLVE_TEAM_UUID, capability="dissolve_team", category="free",
+                 title="Dissolve team", behavior=DELETES_REMOTE,
+                 intent="Dissolve a team the caller owns; a holder session steps up first."),
+    ToolIdentity(tool_id=UPDATE_TEAM_MEMBER_UUID, capability="update_team_member", category="free",
+                 title="Update team member", behavior=WRITES_REMOTE,
+                 intent="Change a member's role or expiry; consent when the role gains manage or fund."),
+    ToolIdentity(tool_id=TRANSFER_TEAM_UUID, capability="transfer_team", category="free",
+                 title="Transfer team", behavior=WRITES_REMOTE,
+                 intent="Hand a team the caller owns to another active member."),
+]
+
+TEAM_IDENTITIES: dict[str, ToolIdentity] = {
+    ti.tool_id: ti for ti in _TEAM_LIST
 }

@@ -1,13 +1,15 @@
-"""Role-scoped groups: one npub owns a group; members hold operator-defined roles.
+"""Role-scoped membership: one npub owns a team; members hold operator-defined roles.
 
-A *group* is the reusable membership primitive operators otherwise roll
-themselves (a family office, a team, an Organization). It sits beside peer
-grants: membership decides who may act on the group's records; a peer grant
-still decides who may see and fund a patron's account. Sponsorship is not
-duplicated here.
+A team is the reusable membership primitive operators otherwise roll
+themselves. It sits beside peer grants: membership decides who may act on
+the team's records; a peer grant still decides who may see and fund a
+patron's account. Sponsorship is not duplicated here.
 
 The operator names the roles and which of them may invite or remove. People
 are known only by npub. Friendly names stay device-local.
+
+``GroupPolicy`` remains so an Operator that already set ``group_policy``
+keeps working. New Operators set ``team_policy`` with a capability map.
 """
 
 from __future__ import annotations

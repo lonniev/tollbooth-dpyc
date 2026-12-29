@@ -1,27 +1,27 @@
-"""Neon persistence for role-scoped groups and their memberships.
+"""Neon persistence for teams and their memberships.
 
-A *group* is owned by one npub. Each membership is an Operator-signed
+A *team* is owned by one npub. Each membership is an Operator-signed
 kind-30080 envelope (``identity_credential.sign_group_membership``). The
 envelope is self-verifying; this store only finds it.
 
-Pure persistence: the rules live in ``tools.groups`` and
-``OperatorRuntime.require_group_role``. Names and envelopes are encrypted
-with the vault's cipher. List methods take ``limit`` and ``offset``; there
-is no fetch-all.
+Table names stay ``groups`` and ``group_members``. Pure persistence: the
+rules live in ``tools.teams`` and ``OperatorRuntime.require_group_role``.
+Names and envelopes are encrypted with the vault's cipher. List methods
+take ``limit`` and ``offset``; there is no fetch-all.
 """
 
 from __future__ import annotations
 
 import json
 import secrets
-import time
 from typing import Any
 
+from tollbooth.clock import now_int
 from tollbooth.groups import DEFAULT_PAGE, page_bounds
 
 
 class GroupStoreUnavailable(Exception):
-    """The group store cannot answer; the caller should retry, never assume."""
+    """The team store cannot answer; the caller should retry, never assume."""
 
 
 def new_group_id() -> str:
@@ -29,7 +29,7 @@ def new_group_id() -> str:
 
 
 def schema_statements(t: Any, idx: str) -> list[str]:
-    """Groups, memberships (invited or active) and the indexes list tools use."""
+    """Teams, memberships (invited or active) and the indexes list tools use."""
     return [
         (
             f"CREATE TABLE IF NOT EXISTS {t('groups')} ("
@@ -37,10 +37,13 @@ def schema_statements(t: Any, idx: str) -> list[str]:
             "    owner_npub TEXT NOT NULL,"
             "    kind TEXT NOT NULL DEFAULT '',"
             "    data_enc TEXT NOT NULL,"
-            "    created_at BIGINT NOT NULL"
+            "    created_at BIGINT NOT NULL,"
+            "    parent_id TEXT NOT NULL DEFAULT ''"
             ")"
         ),
+        f"ALTER TABLE {t('groups')} ADD COLUMN IF NOT EXISTS parent_id TEXT NOT NULL DEFAULT ''",
         f"CREATE INDEX IF NOT EXISTS {idx}idx_groups_owner ON {t('groups')}(owner_npub)",
+        f"CREATE INDEX IF NOT EXISTS {idx}idx_groups_parent ON {t('groups')}(parent_id)",
         (
             f"CREATE TABLE IF NOT EXISTS {t('group_members')} ("
             "    group_id TEXT NOT NULL,"
@@ -50,20 +53,25 @@ def schema_statements(t: Any, idx: str) -> list[str]:
             "    envelope_enc TEXT NOT NULL,"
             "    invited_by TEXT NOT NULL DEFAULT '',"
             "    expires_at BIGINT NOT NULL,"
+            "    custodian_npub TEXT NOT NULL DEFAULT '',"
+            "    membership_ttl BIGINT NOT NULL DEFAULT 0,"
             "    PRIMARY KEY (group_id, member_npub)"
             ")"
         ),
+        f"ALTER TABLE {t('group_members')} ADD COLUMN IF NOT EXISTS custodian_npub TEXT NOT NULL DEFAULT ''",
+        f"ALTER TABLE {t('group_members')} ADD COLUMN IF NOT EXISTS membership_ttl BIGINT NOT NULL DEFAULT 0",
         f"CREATE INDEX IF NOT EXISTS {idx}idx_group_members_member ON {t('group_members')}(member_npub)",
         f"CREATE INDEX IF NOT EXISTS {idx}idx_group_members_group ON {t('group_members')}(group_id, status)",
+        f"CREATE INDEX IF NOT EXISTS {idx}idx_group_members_custodian ON {t('group_members')}(custodian_npub)",
     ]
 
 
 class GroupStore:
-    """Neon-backed groups. All state lives in Postgres."""
+    """Neon-backed teams. All state lives in Postgres."""
 
     def __init__(self, vault: Any) -> None:
         if getattr(vault, "_cipher", None) is None:
-            raise GroupStoreUnavailable("the vault has no cipher; groups would be stored in the clear")
+            raise GroupStoreUnavailable("the vault has no cipher; teams would be stored in the clear")
         self._vault = vault
 
     def _t(self, table: str) -> str:
@@ -82,97 +90,131 @@ class GroupStore:
 
     def _group_row(self, row: dict[str, Any]) -> dict[str, Any]:
         data = self._open(row["data_enc"])
+        team_id = row["group_id"]
         return {
-            "group_id": row["group_id"],
+            "group_id": team_id,
+            "team_id": team_id,
             "owner_npub": row["owner_npub"],
             "kind": row.get("kind") or "",
             "name": data.get("name") or "",
             "created_at": int(row["created_at"]),
+            "parent_id": row.get("parent_id") or "",
         }
 
     async def create(
         self, owner_npub: str, *, name: str, kind: str, envelope: str, expires_at: int, role: str,
-        group_id: str = "",
+        group_id: str = "", parent_id: str = "",
     ) -> dict[str, Any]:
-        """Create a group and record the owner as its first active member."""
+        """Create a team and record the owner as its first active member."""
         group_id = group_id or new_group_id()
-        now = int(time.time())
+        now = now_int()
         await self._vault._execute(
-            f"INSERT INTO {self._t('groups')} (group_id, owner_npub, kind, data_enc, created_at) "
-            "VALUES ($1, $2, $3, $4, $5)",
-            [group_id, owner_npub, kind, self._seal({"name": name}), now],
+            f"INSERT INTO {self._t('groups')} (group_id, owner_npub, kind, data_enc, created_at, parent_id) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            [group_id, owner_npub, kind, self._seal({"name": name}), now, parent_id or ""],
         )
         await self._vault._execute(
             f"INSERT INTO {self._t('group_members')} "
-            "(group_id, member_npub, role, status, envelope_enc, invited_by, expires_at) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            [group_id, owner_npub, role, "active", self._vault._encrypt(envelope), owner_npub, int(expires_at)],
+            "(group_id, member_npub, role, status, envelope_enc, invited_by, expires_at, "
+            "custodian_npub, membership_ttl) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            [group_id, owner_npub, role, "active", self._vault._encrypt(envelope), owner_npub,
+             int(expires_at), "", 0],
         )
         return {
-            "group_id": group_id, "owner_npub": owner_npub, "kind": kind,
-            "name": name, "created_at": now,
+            "group_id": group_id, "team_id": group_id, "owner_npub": owner_npub, "kind": kind,
+            "name": name, "created_at": now, "parent_id": parent_id or "",
         }
 
     async def get(self, group_id: str) -> dict[str, Any] | None:
         rows = await self._rows(
-            f"SELECT group_id, owner_npub, kind, data_enc, created_at FROM {self._t('groups')} "
+            f"SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM {self._t('groups')} "
             "WHERE group_id = $1",
             [group_id],
         )
         return self._group_row(rows[0]) if rows else None
 
-    async def list_for_member(
-        self, member_npub: str, *, limit: int = DEFAULT_PAGE, offset: int = 0,
-    ) -> dict[str, Any]:
-        """One page of groups *member_npub* belongs to (active memberships)."""
-        size, skip = page_bounds(limit, offset)
-        now = int(time.time())
-        counted = await self._rows(
-            f"SELECT COUNT(*) AS n FROM {self._t('group_members')} m "
-            f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
-            "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3",
-            [member_npub, "active", now],
-        )
-        total = int(counted[0]["n"]) if counted else 0
+    async def list_owned(self, owner_npub: str) -> list[dict[str, Any]]:
         rows = await self._rows(
-            f"SELECT g.group_id, g.owner_npub, g.kind, g.data_enc, g.created_at, m.role "
-            f"FROM {self._t('group_members')} m "
-            f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
-            "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3 "
-            "ORDER BY g.created_at, g.group_id LIMIT $4 OFFSET $5",
-            [member_npub, "active", now, size, skip],
+            f"SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM {self._t('groups')} "
+            "WHERE owner_npub = $1 ORDER BY created_at, group_id",
+            [owner_npub],
         )
+        return [self._group_row(r) for r in rows]
+
+    async def list_for_member(
+        self, member_npub: str, *, limit: int = DEFAULT_PAGE, offset: int = 0, kind: str = "",
+    ) -> dict[str, Any]:
+        """One page of teams *member_npub* belongs to (active memberships)."""
+        size, skip = page_bounds(limit, offset)
+        now = now_int()
+        kind_clean = str(kind or "")
+        if kind_clean:
+            counted = await self._rows(
+                f"SELECT COUNT(*) AS n FROM {self._t('group_members')} m "
+                f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
+                "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3 AND g.kind = $4",
+                [member_npub, "active", now, kind_clean],
+            )
+            rows = await self._rows(
+                f"SELECT g.group_id, g.owner_npub, g.kind, g.data_enc, g.created_at, g.parent_id, m.role "
+                f"FROM {self._t('group_members')} m "
+                f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
+                "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3 AND g.kind = $4 "
+                "ORDER BY g.created_at, g.group_id LIMIT $5 OFFSET $6",
+                [member_npub, "active", now, kind_clean, size, skip],
+            )
+        else:
+            counted = await self._rows(
+                f"SELECT COUNT(*) AS n FROM {self._t('group_members')} m "
+                f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
+                "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3",
+                [member_npub, "active", now],
+            )
+            rows = await self._rows(
+                f"SELECT g.group_id, g.owner_npub, g.kind, g.data_enc, g.created_at, g.parent_id, m.role "
+                f"FROM {self._t('group_members')} m "
+                f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
+                "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3 "
+                "ORDER BY g.created_at, g.group_id LIMIT $4 OFFSET $5",
+                [member_npub, "active", now, size, skip],
+            )
+        total = int(counted[0]["n"]) if counted else 0
         groups = [{**self._group_row(r), "role": r["role"]} for r in rows]
         return {"groups": groups, "total": total, "limit": size, "offset": skip}
 
     async def list_invites_for(
         self, member_npub: str, *, limit: int = DEFAULT_PAGE, offset: int = 0,
     ) -> dict[str, Any]:
-        """One page of pending invites waiting for *member_npub*."""
+        """One page of pending invites waiting for *member_npub* or their custodian."""
         size, skip = page_bounds(limit, offset)
-        now = int(time.time())
+        now = now_int()
         counted = await self._rows(
             f"SELECT COUNT(*) AS invited FROM {self._t('group_members')} m "
             f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
-            "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3",
+            "WHERE (m.member_npub = $1 OR m.custodian_npub = $1) AND m.status = $2 AND m.expires_at > $3",
             [member_npub, "invited", now],
         )
         total = int(counted[0]["invited"]) if counted else 0
         rows = await self._rows(
-            f"SELECT m.group_id, m.role, m.status, m.invited_by, m.expires_at, g.owner_npub "
+            f"SELECT m.group_id, m.member_npub, m.role, m.status, m.invited_by, m.expires_at, "
+            f"m.custodian_npub, g.owner_npub "
             f"FROM {self._t('group_members')} m "
             f"JOIN {self._t('groups')} g ON g.group_id = m.group_id "
-            "WHERE m.member_npub = $1 AND m.status = $2 AND m.expires_at > $3 "
+            "WHERE (m.member_npub = $1 OR m.custodian_npub = $1) AND m.status = $2 AND m.expires_at > $3 "
             "ORDER BY m.group_id LIMIT $4 OFFSET $5",
             [member_npub, "invited", now, size, skip],
         )
         invites = [
             {
                 "group_id": r["group_id"],
+                "team_id": r["group_id"],
+                "member_npub": r["member_npub"],
                 "role": r["role"],
                 "status": r["status"],
                 "invited_by": r.get("invited_by") or "",
                 "expires_at": int(r["expires_at"]),
+                "custodian_npub": r.get("custodian_npub") or "",
                 "owner_npub": r["owner_npub"],
             }
             for r in rows
@@ -181,25 +223,30 @@ class GroupStore:
 
     async def put_invite(
         self, group_id: str, member_npub: str, *, role: str, invited_by: str, expires_at: int,
+        custodian_npub: str = "", membership_ttl: int = 0,
     ) -> bool:
         """Record a pending invite. False if that npub is already an active member."""
         current = await self.get_member(group_id, member_npub)
-        if current is not None and current["status"] == "active" and current["expires_at"] > int(time.time()):
+        if current is not None and current["status"] == "active" and current["expires_at"] > now_int():
             return False
         await self._vault._execute(
             f"INSERT INTO {self._t('group_members')} "
-            "(group_id, member_npub, role, status, envelope_enc, invited_by, expires_at) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7) "
+            "(group_id, member_npub, role, status, envelope_enc, invited_by, expires_at, "
+            "custodian_npub, membership_ttl) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) "
             "ON CONFLICT (group_id, member_npub) DO UPDATE SET "
             "role = EXCLUDED.role, status = EXCLUDED.status, envelope_enc = EXCLUDED.envelope_enc, "
-            "invited_by = EXCLUDED.invited_by, expires_at = EXCLUDED.expires_at",
-            [group_id, member_npub, role, "invited", self._vault._encrypt("{}"), invited_by, int(expires_at)],
+            "invited_by = EXCLUDED.invited_by, expires_at = EXCLUDED.expires_at, "
+            "custodian_npub = EXCLUDED.custodian_npub, membership_ttl = EXCLUDED.membership_ttl",
+            [group_id, member_npub, role, "invited", self._vault._encrypt("{}"), invited_by,
+             int(expires_at), custodian_npub or "", int(membership_ttl)],
         )
         return True
 
     async def get_member(self, group_id: str, member_npub: str) -> dict[str, Any] | None:
         rows = await self._rows(
-            f"SELECT group_id, member_npub, role, status, envelope_enc, invited_by, expires_at "
+            f"SELECT group_id, member_npub, role, status, envelope_enc, invited_by, expires_at, "
+            f"custodian_npub, membership_ttl "
             f"FROM {self._t('group_members')} WHERE group_id = $1 AND member_npub = $2",
             [group_id, member_npub],
         )
@@ -207,7 +254,7 @@ class GroupStore:
             return None
         row = rows[0]
         envelope = ""
-        if row["status"] == "active" and int(row["expires_at"]) > int(time.time()):
+        if row["status"] == "active" and int(row["expires_at"]) > now_int():
             envelope = self._vault._decrypt(row["envelope_enc"])
         return {
             "group_id": row["group_id"],
@@ -216,6 +263,8 @@ class GroupStore:
             "status": row["status"],
             "invited_by": row.get("invited_by") or "",
             "expires_at": int(row["expires_at"]),
+            "custodian_npub": row.get("custodian_npub") or "",
+            "membership_ttl": int(row.get("membership_ttl") or 0),
             "envelope": envelope,
         }
 
@@ -227,6 +276,24 @@ class GroupStore:
             f"UPDATE {self._t('group_members')} SET status = $1, envelope_enc = $2, expires_at = $3 "
             "WHERE group_id = $4 AND member_npub = $5 AND status = $6 RETURNING member_npub",
             ["active", self._vault._encrypt(envelope), int(expires_at), group_id, member_npub, "invited"],
+        )
+        return bool(rows)
+
+    async def update_member(
+        self, group_id: str, member_npub: str, *, role: str, envelope: str, expires_at: int,
+    ) -> bool:
+        """Re-sign an active membership. False if that npub is not an active member."""
+        rows = await self._rows(
+            f"UPDATE {self._t('group_members')} SET role = $1, envelope_enc = $2, expires_at = $3 "
+            "WHERE group_id = $4 AND member_npub = $5 AND status = $6 RETURNING member_npub",
+            [role, self._vault._encrypt(envelope), int(expires_at), group_id, member_npub, "active"],
+        )
+        return bool(rows)
+
+    async def set_owner(self, group_id: str, owner_npub: str) -> bool:
+        rows = await self._rows(
+            f"UPDATE {self._t('groups')} SET owner_npub = $1 WHERE group_id = $2 RETURNING group_id",
+            [owner_npub, group_id],
         )
         return bool(rows)
 
@@ -247,12 +314,20 @@ class GroupStore:
         )
         return bool(rows)
 
+    async def count_active(self, group_id: str) -> int:
+        counted = await self._rows(
+            f"SELECT COUNT(*) AS n FROM {self._t('group_members')} "
+            "WHERE group_id = $1 AND status = $2 AND expires_at > $3",
+            [group_id, "active", now_int()],
+        )
+        return int(counted[0]["n"]) if counted else 0
+
     async def list_members(
         self, group_id: str, *, limit: int = DEFAULT_PAGE, offset: int = 0, status: str = "active",
     ) -> dict[str, Any]:
         """One page of memberships in *group_id*. Never the envelope."""
         size, skip = page_bounds(limit, offset)
-        now = int(time.time())
+        now = now_int()
         if status == "active":
             counted = await self._rows(
                 f"SELECT COUNT(*) AS n FROM {self._t('group_members')} "
@@ -260,7 +335,8 @@ class GroupStore:
                 [group_id, "active", now],
             )
             rows = await self._rows(
-                f"SELECT member_npub, role, status, invited_by, expires_at FROM {self._t('group_members')} "
+                f"SELECT member_npub, role, status, invited_by, expires_at, custodian_npub "
+                f"FROM {self._t('group_members')} "
                 "WHERE group_id = $1 AND status = $2 AND expires_at > $3 "
                 "ORDER BY member_npub LIMIT $4 OFFSET $5",
                 [group_id, "active", now, size, skip],
@@ -272,7 +348,8 @@ class GroupStore:
                 [group_id, status],
             )
             rows = await self._rows(
-                f"SELECT member_npub, role, status, invited_by, expires_at FROM {self._t('group_members')} "
+                f"SELECT member_npub, role, status, invited_by, expires_at, custodian_npub "
+                f"FROM {self._t('group_members')} "
                 "WHERE group_id = $1 AND status = $2 "
                 "ORDER BY member_npub LIMIT $3 OFFSET $4",
                 [group_id, status, size, skip],
@@ -285,13 +362,14 @@ class GroupStore:
                 "status": r["status"],
                 "invited_by": r.get("invited_by") or "",
                 "expires_at": int(r["expires_at"]),
+                "custodian_npub": r.get("custodian_npub") or "",
             }
             for r in rows
         ]
         return {"members": members, "total": total, "limit": size, "offset": skip}
 
     async def dissolve(self, group_id: str) -> bool:
-        """Drop the group and every membership. True if the group was there."""
+        """Drop the team and every membership. True if the team was there."""
         await self._vault._execute(
             f"DELETE FROM {self._t('group_members')} WHERE group_id = $1", [group_id],
         )
@@ -302,12 +380,16 @@ class GroupStore:
         return bool(rows)
 
     async def drop_npub(self, npub: str) -> None:
-        """Forget this npub: leave every group, and dissolve every group it owns."""
+        """Forget this npub: leave every team, and dissolve an owned team only when they are its sole member."""
         owned = await self._rows(
             f"SELECT group_id FROM {self._t('groups')} WHERE owner_npub = $1", [npub],
         )
         for row in owned:
-            await self.dissolve(row["group_id"])
+            gid = row["group_id"]
+            if await self.count_active(gid) <= 1:
+                await self.dissolve(gid)
+            else:
+                await self.remove_member(gid, npub)
         await self._vault._execute(
             f"DELETE FROM {self._t('group_members')} WHERE member_npub = $1", [npub],
         )

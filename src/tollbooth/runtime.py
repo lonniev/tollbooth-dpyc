@@ -278,6 +278,7 @@ class OperatorRuntime:
         oauth_provider: Any | None = None,
         holder_auth_url: str = "",
         group_policy: Any | None = None,
+        team_policy: Any | None = None,
     ) -> None:
         self._nsec_env_var = nsec_env_var
         self._credential_validator = credential_validator
@@ -351,9 +352,11 @@ class OperatorRuntime:
         self._holder_store: Any | None = None  # lazy HolderStore
         self._peer_grant_store: Any | None = None  # lazy PeerGrantStore
         self._group_store: Any | None = None  # lazy GroupStore
-        # Role names and who may invite or remove. None means this operator
-        # does not use groups; register_standard_tools then leaves the tools off.
-        self.group_policy = group_policy
+        # Role names and capabilities. None means this operator does not use
+        # teams; register_standard_tools then leaves the tools off.
+        # ``group_policy`` remains so an Operator that already set it keeps working.
+        self.team_policy = team_policy
+        self.group_policy = group_policy if group_policy is not None else team_policy
         # One refresh at a time per (service, patron). A rotating single-use
         # refresh token cannot survive being spent twice at once — see
         # _oauth_refresh_lock.
@@ -1118,12 +1121,16 @@ class OperatorRuntime:
         is the function name. Raises ``LookupError`` when none declares it, so
         a tool can never be registered without its title and behaviour.
         """
-        from tollbooth.tool_identity import GROUP_IDENTITIES, STANDARD_IDENTITIES
+        from tollbooth.tool_identity import GROUP_IDENTITIES, STANDARD_IDENTITIES, TEAM_IDENTITIES
 
         for tool_id, name in self._tool_func_names.items():
             if name == func_name and tool_id in self._tool_registry:
                 return self._tool_registry[tool_id]
-        extras = GROUP_IDENTITIES.values() if self.group_policy is not None else ()
+        extras = (
+            (*TEAM_IDENTITIES.values(), *GROUP_IDENTITIES.values())
+            if self.group_policy is not None or self.team_policy is not None
+            else ()
+        )
         for identity in (*self._tool_registry.values(), *STANDARD_IDENTITIES.values(), *extras):
             if identity.capability == func_name:
                 return identity
@@ -5035,9 +5042,12 @@ def register_standard_tools(
     proof.register(mcp, rt, tool, service_name=service_name)
     peer.register(mcp, rt, tool, service_name=service_name)
     grants.register(mcp, rt, tool, service_name=service_name)
-    if rt.group_policy is not None:
-        from tollbooth.tool_identity import GROUP_IDENTITIES
+    if rt.group_policy is not None or rt.team_policy is not None:
+        from tollbooth.tool_identity import GROUP_IDENTITIES, TEAM_IDENTITIES
+        from tollbooth.tools import teams
+        rt._tool_registry.update(TEAM_IDENTITIES)
         rt._tool_registry.update(GROUP_IDENTITIES)
+        teams.register(mcp, rt, tool, service_name=service_name)
         groups.register(mcp, rt, tool, service_name=service_name)
     oracle.register(mcp, rt, tool, slug=slug)
     pricing.register(mcp, rt, tool, service_name=service_name)
