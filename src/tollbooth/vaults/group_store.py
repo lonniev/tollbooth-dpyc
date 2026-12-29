@@ -63,6 +63,14 @@ def schema_statements(t: Any, idx: str) -> list[str]:
         f"CREATE INDEX IF NOT EXISTS {idx}idx_group_members_member ON {t('group_members')}(member_npub)",
         f"CREATE INDEX IF NOT EXISTS {idx}idx_group_members_group ON {t('group_members')}(group_id, status)",
         f"CREATE INDEX IF NOT EXISTS {idx}idx_group_members_custodian ON {t('group_members')}(custodian_npub)",
+        (
+            f"CREATE TABLE IF NOT EXISTS {t('team_checkers')} ("
+            "    group_id TEXT NOT NULL,"
+            "    operator_npub TEXT NOT NULL,"
+            "    PRIMARY KEY (group_id, operator_npub)"
+            ")"
+        ),
+        f"CREATE INDEX IF NOT EXISTS {idx}idx_team_checkers_operator ON {t('team_checkers')}(operator_npub)",
     ]
 
 
@@ -368,8 +376,54 @@ class GroupStore:
         ]
         return {"members": members, "total": total, "limit": size, "offset": skip}
 
+    async def add_checker(self, group_id: str, operator_npub: str) -> bool:
+        await self._vault._execute(
+            f"INSERT INTO {self._t('team_checkers')} (group_id, operator_npub) "
+            "VALUES ($1, $2) ON CONFLICT (group_id, operator_npub) DO NOTHING",
+            [group_id, operator_npub],
+        )
+        return True
+
+    async def remove_checker(self, group_id: str, operator_npub: str) -> bool:
+        rows = await self._rows(
+            f"DELETE FROM {self._t('team_checkers')} "
+            "WHERE group_id = $1 AND operator_npub = $2 RETURNING operator_npub",
+            [group_id, operator_npub],
+        )
+        return bool(rows)
+
+    async def has_checker(self, group_id: str, operator_npub: str) -> bool:
+        rows = await self._rows(
+            f"SELECT operator_npub FROM {self._t('team_checkers')} "
+            "WHERE group_id = $1 AND operator_npub = $2",
+            [group_id, operator_npub],
+        )
+        return bool(rows)
+
+    async def list_checkers(
+        self, group_id: str, *, limit: int = DEFAULT_PAGE, offset: int = 0,
+    ) -> dict[str, Any]:
+        size, skip = page_bounds(limit, offset)
+        counted = await self._rows(
+            f"SELECT COUNT(*) AS n FROM {self._t('team_checkers')} WHERE group_id = $1",
+            [group_id],
+        )
+        total = int(counted[0]["n"]) if counted else 0
+        rows = await self._rows(
+            f"SELECT operator_npub FROM {self._t('team_checkers')} WHERE group_id = $1 "
+            "ORDER BY operator_npub LIMIT $2 OFFSET $3",
+            [group_id, size, skip],
+        )
+        return {
+            "checkers": [r["operator_npub"] for r in rows],
+            "total": total, "limit": size, "offset": skip,
+        }
+
     async def dissolve(self, group_id: str) -> bool:
         """Drop the team and every membership. True if the team was there."""
+        await self._vault._execute(
+            f"DELETE FROM {self._t('team_checkers')} WHERE group_id = $1", [group_id],
+        )
         await self._vault._execute(
             f"DELETE FROM {self._t('group_members')} WHERE group_id = $1", [group_id],
         )

@@ -309,9 +309,14 @@ async def get_team_tool(rt: Any, npub: str, team_ref: str) -> dict[str, Any]:
     if not valid:
         return _refuse("You are not a member of that team.")
     record = _public_team(rt, team, row["role"])
+    try:
+        checkers = await (await rt.group_store()).list_checkers(team["group_id"], limit=100, offset=0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team checkers unavailable: %s", type(exc).__name__)
+        checkers = {"checkers": []}
     return {
         "success": True, "team": record, "your_roles": your_roles(row["role"]),
-        "your_capabilities": record["your_capabilities"], "checkers": [],
+        "your_capabilities": record["your_capabilities"], "checkers": checkers.get("checkers") or [],
     }
 
 
@@ -993,6 +998,152 @@ async def transfer_team_tool(
     }
 
 
+async def add_team_checker_tool(
+    rt: Any, npub: str, team_ref: str, operator_npub: str,
+) -> dict[str, Any]:
+    actor, err = await _prove(rt, npub)
+    if err is not None:
+        return err
+    bad = rt.npub_validation_error(operator_npub, param="operator_npub")
+    if bad is not None:
+        return bad
+    checker = rt.resolve_npub(operator_npub)
+    team, err = await _load_team(rt, team_ref)
+    if err is not None:
+        return err
+    assert team is not None
+    gate = await _manage_gate(rt, actor, team, invite_roles_of(raw_policy(rt)))
+    if gate is not None:
+        return gate
+    try:
+        await (await rt.group_store()).add_checker(team["group_id"], checker)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team store unavailable: %s", type(exc).__name__)
+        return _store_unavailable()
+    return {
+        "success": True,
+        "team_ref": format_team_ref(team["group_id"], _home(rt)),
+        "operator_npub": checker,
+    }
+
+
+async def remove_team_checker_tool(
+    rt: Any, npub: str, team_ref: str, operator_npub: str,
+) -> dict[str, Any]:
+    actor, err = await _prove(rt, npub)
+    if err is not None:
+        return err
+    bad = rt.npub_validation_error(operator_npub, param="operator_npub")
+    if bad is not None:
+        return bad
+    checker = rt.resolve_npub(operator_npub)
+    team, err = await _load_team(rt, team_ref)
+    if err is not None:
+        return err
+    assert team is not None
+    gate = await _manage_gate(rt, actor, team, invite_roles_of(raw_policy(rt)))
+    if gate is not None:
+        return gate
+    try:
+        removed = await (await rt.group_store()).remove_checker(team["group_id"], checker)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team store unavailable: %s", type(exc).__name__)
+        return _store_unavailable()
+    return {
+        "success": True,
+        "removed": removed,
+        "team_ref": format_team_ref(team["group_id"], _home(rt)),
+        "operator_npub": checker,
+    }
+
+
+async def list_team_checkers_tool(
+    rt: Any, npub: str, team_ref: str, limit: int = DEFAULT_PAGE, offset: int = 0,
+) -> dict[str, Any]:
+    member, err = await _prove(rt, npub)
+    if err is not None:
+        return err
+    try:
+        size, skip = page_bounds(limit, offset)
+    except ValueError as exc:
+        return _refuse(str(exc))
+    team, err = await _load_team(rt, team_ref)
+    if err is not None:
+        return err
+    assert team is not None
+    gate = await rt.require_group_role(member, team["group_id"])
+    if gate is not None:
+        return gate
+    try:
+        page = await (await rt.group_store()).list_checkers(team["group_id"], limit=size, offset=skip)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team store unavailable: %s", type(exc).__name__)
+        return _store_unavailable()
+    return {
+        "success": True,
+        "team_ref": format_team_ref(team["group_id"], _home(rt)),
+        "checkers": page["checkers"],
+        "total": page["total"],
+        "limit": page["limit"],
+        "offset": page["offset"],
+    }
+
+
+async def check_team_member_tool(
+    rt: Any, team_ref: str, member_npub: str, nonce: str,
+) -> dict[str, Any]:
+    """Operator-to-Operator membership check. Free. Caller is the NIP-98 signer."""
+    from tollbooth.holder_auth import signed_npub
+    from tollbooth.team_attestation import sign_team_attestation
+
+    caller = signed_npub() or ""
+    if not caller:
+        return _refuse("check_team_member needs a NIP-98 signature from the calling Operator.")
+    if not nonce:
+        return _refuse("nonce is required.")
+    bad = rt.npub_validation_error(member_npub, param="member_npub")
+    if bad is not None:
+        return bad
+    member = rt.resolve_npub(member_npub)
+    team, err = await _load_team(rt, team_ref)
+    if err is not None:
+        return err
+    assert team is not None
+    try:
+        store = await rt.group_store()
+        allowed = await store.has_checker(team["group_id"], caller)
+        row = await store.get_member(team["group_id"], member)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team store unavailable: %s", type(exc).__name__)
+        return _store_unavailable()
+    if not allowed:
+        return _refuse("This Operator is not a checker for that team.")
+    if row is None or row["status"] != "active" or not await rt.membership_valid(team, row):
+        return _refuse("That npub is not a member of that team.")
+    policy = team_policy(rt)
+    caps = policy.caps_for(row["role"])
+    ref = format_team_ref(team["group_id"], _home(rt))
+    try:
+        attestation = sign_team_attestation(
+            rt._get_nsec(),
+            team_ref=ref, member_npub=member, role=row["role"], caps=caps,
+            aud=caller, nonce=nonce,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team attestation issuance failed: %s", exc)
+        return {"success": False, "error": f"Failed to issue the attestation: {exc}"}
+    return {
+        "success": True,
+        "team_ref": ref,
+        "member_npub": member,
+        "role": row["role"],
+        "caps": list(caps),
+        "aud": caller,
+        "nonce": nonce,
+        "attestation": json.loads(attestation),
+    }
+
+
 async def teams_blocking_forget(rt: Any, npub: str) -> list[str]:
     """Owned teams that still have another member, so forget must wait on transfer."""
     store = await rt.group_store()
@@ -1207,3 +1358,60 @@ def register(
         return await transfer_team_tool(
             rt, npub, team_ref, member_npub, role=role, step_up_nonce=step_up_nonce,
         )
+
+    @tool
+    async def add_team_checker(
+        npub: str = "", team_ref: str = "", operator_npub: str = "",
+    ) -> dict[str, Any]:
+        """Allow an Operator to call check_team_member for this team. Free.
+
+        Args:
+            npub: Required. A member with manage.
+            team_ref: Required. The team.
+            operator_npub: Required. The Operator that may ask.
+        """
+        return await add_team_checker_tool(rt, npub, team_ref, operator_npub)
+
+    @tool
+    async def remove_team_checker(
+        npub: str = "", team_ref: str = "", operator_npub: str = "",
+    ) -> dict[str, Any]:
+        """Remove an Operator from this team's checker list. Free.
+
+        Args:
+            npub: Required. A member with manage.
+            team_ref: Required. The team.
+            operator_npub: Required. The Operator to remove.
+        """
+        return await remove_team_checker_tool(rt, npub, team_ref, operator_npub)
+
+    @tool
+    async def list_team_checkers(
+        npub: str = "", team_ref: str = "", limit: int = DEFAULT_PAGE, offset: int = 0,
+    ) -> dict[str, Any]:
+        """List one page of Operators that may check this team. Free.
+
+        Args:
+            npub: Required. A member of the team.
+            team_ref: Required. The team.
+            limit: Page size, 1 to 100. Default 20.
+            offset: How many checkers to skip. Default 0.
+        """
+        return await list_team_checkers_tool(rt, npub, team_ref, limit=limit, offset=offset)
+
+    @tool
+    async def check_team_member(
+        team_ref: str = "", member_npub: str = "", nonce: str = "",
+    ) -> dict[str, Any]:
+        """Ask whether an npub is a member, and return a signed attestation. Free.
+
+        The calling Operator signs the request with NIP-98 and must be on the
+        team's checker list. The attestation names that caller in ``aud`` and
+        lasts 15 minutes.
+
+        Args:
+            team_ref: Required. The team.
+            member_npub: Required. The npub to check.
+            nonce: Required. A fresh nonce the attestation will echo.
+        """
+        return await check_team_member_tool(rt, team_ref, member_npub, nonce)

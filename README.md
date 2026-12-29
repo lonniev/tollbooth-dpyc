@@ -295,6 +295,10 @@ release.
 | `list_team_members` | Free | One page of members, with the caller's `your_roles` |
 | `transfer_team` | Free | Hand a team to another active member |
 | `dissolve_team` | Free | Dissolve a team the caller owns; a holder session steps up first |
+| `add_team_checker` | Free | Allow an Operator to call `check_team_member` |
+| `remove_team_checker` | Free | Remove an Operator from the checker list |
+| `list_team_checkers` | Free | One page of checkers |
+| `check_team_member` | Free | Signed 15-minute attestation for a listed checker |
 
 ### Nostr Profile
 

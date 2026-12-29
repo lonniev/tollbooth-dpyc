@@ -57,6 +57,7 @@ class MemoryGroupStore:
     def __init__(self) -> None:
         self.groups: dict[str, dict[str, Any]] = {}
         self.members: dict[tuple[str, str], dict[str, Any]] = {}
+        self.checkers: dict[str, set[str]] = {}
 
     async def create(self, owner_npub, *, name, kind, envelope, expires_at, role, group_id="", parent_id=""):
         from tollbooth.clock import now_int
@@ -209,9 +210,29 @@ class MemoryGroupStore:
         page = rows[skip: skip + size]
         return {"members": page, "total": len(rows), "limit": size, "offset": skip}
 
+    async def add_checker(self, group_id, operator_npub):
+        self.checkers.setdefault(group_id, set()).add(operator_npub)
+        return True
+
+    async def remove_checker(self, group_id, operator_npub):
+        held = self.checkers.get(group_id) or set()
+        if operator_npub not in held:
+            return False
+        held.discard(operator_npub)
+        return True
+
+    async def has_checker(self, group_id, operator_npub):
+        return operator_npub in (self.checkers.get(group_id) or set())
+
+    async def list_checkers(self, group_id, *, limit=20, offset=0):
+        size, skip = page_bounds(limit, offset)
+        rows = sorted(self.checkers.get(group_id) or [])
+        return {"checkers": rows[skip: skip + size], "total": len(rows), "limit": size, "offset": skip}
+
     async def dissolve(self, group_id):
         existed = self.groups.pop(group_id, None) is not None
         self.members = {k: v for k, v in self.members.items() if k[0] != group_id}
+        self.checkers.pop(group_id, None)
         return existed
 
     async def drop_npub(self, npub):
@@ -739,6 +760,8 @@ class _GroupFakeVault:
                 rows = [m for (g, _), m in self.members.items() if g == gid and m["status"] == status]
             rows.sort(key=lambda r: r["member_npub"])
             return {"rows": rows[offset: offset + limit]}
+        if sql.startswith("DELETE FROM team_checkers WHERE group_id"):
+            return {"rows": []}
         if sql.startswith("DELETE FROM group_members WHERE group_id = $1") and "member_npub" not in sql:
             gid = params[0]
             self.members = {k: v for k, v in self.members.items() if k[0] != gid}
