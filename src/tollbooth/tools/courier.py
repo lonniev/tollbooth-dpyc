@@ -236,6 +236,22 @@ async def forget_credentials_tool(
     if err := await rt.require_caller_proof(npub):
         return err
     target_npub = npub
+    if getattr(rt, "group_policy", None) is not None or getattr(rt, "team_policy", None) is not None:
+        try:
+            from tollbooth.tools.teams import teams_blocking_forget
+            blocked = await teams_blocking_forget(rt, rt.resolve_npub(target_npub))
+        except Exception:
+            logger.warning("owned teams not read on forget", exc_info=True)
+            blocked = []
+        if blocked:
+            return {
+                "success": False,
+                "error": (
+                    "Hand each owned team to another member with transfer_team "
+                    "before forgetting credentials: " + ", ".join(blocked)
+                ),
+                "teams_need_transfer": blocked,
+            }
     courier = await rt.courier()
     if courier is None:
         return {"success": False, "error": "Secure Courier not configured."}
@@ -290,12 +306,15 @@ async def forget_credentials_tool(
             except Exception:
                 logger.warning("peer grants not dropped on forget", exc_info=True)
         # Membership envelopes minted before the watermark no longer verify;
-        # dropping the rows is housekeeping, same as peer grants.
-        if result.get("proof_grants_revoked") and getattr(rt, "group_policy", None) is not None:
+        # dropping the rows is housekeeping, same as peer grants. An owner
+        # who still shares a team with someone else must transfer first.
+        if result.get("proof_grants_revoked") and (
+            getattr(rt, "group_policy", None) is not None or getattr(rt, "team_policy", None) is not None
+        ):
             try:
                 await (await rt.group_store()).drop_npub(target_npub)
             except Exception:
-                logger.warning("group memberships not dropped on forget", exc_info=True)
+                logger.warning("team memberships not dropped on forget", exc_info=True)
         # The watermark already refuses every held grant; dropping them from
         # the wallets is housekeeping, so a failure here changes no answer.
         if result.get("proof_grants_revoked") and rt.holder_auth_enabled:

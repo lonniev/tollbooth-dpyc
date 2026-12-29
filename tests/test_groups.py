@@ -58,17 +58,19 @@ class MemoryGroupStore:
         self.groups: dict[str, dict[str, Any]] = {}
         self.members: dict[tuple[str, str], dict[str, Any]] = {}
 
-    async def create(self, owner_npub, *, name, kind, envelope, expires_at, role, group_id=""):
+    async def create(self, owner_npub, *, name, kind, envelope, expires_at, role, group_id="", parent_id=""):
+        from tollbooth.clock import now_int
         group_id = group_id or "g" + str(len(self.groups))
-        now = int(time.time())
+        now = now_int()
         self.groups[group_id] = {
-            "group_id": group_id, "owner_npub": owner_npub, "kind": kind,
-            "name": name, "created_at": now,
+            "group_id": group_id, "team_id": group_id, "owner_npub": owner_npub, "kind": kind,
+            "name": name, "created_at": now, "parent_id": parent_id or "",
         }
         self.members[(group_id, owner_npub)] = {
             "group_id": group_id, "member_npub": owner_npub, "role": role,
             "status": "active", "invited_by": owner_npub,
             "expires_at": int(expires_at), "envelope": envelope,
+            "custodian_npub": "", "membership_ttl": 0,
         }
         return dict(self.groups[group_id])
 
@@ -76,43 +78,58 @@ class MemoryGroupStore:
         row = self.groups.get(group_id)
         return dict(row) if row else None
 
-    async def list_for_member(self, member_npub, *, limit=20, offset=0):
+    async def list_owned(self, owner_npub):
+        rows = [dict(g) for g in self.groups.values() if g["owner_npub"] == owner_npub]
+        rows.sort(key=lambda r: (r["created_at"], r["group_id"]))
+        return rows
+
+    async def list_for_member(self, member_npub, *, limit=20, offset=0, kind=""):
+        from tollbooth.clock import now_int
         size, skip = page_bounds(limit, offset)
-        now = int(time.time())
+        now = now_int()
         rows = []
         for (gid, npub), m in self.members.items():
             if npub == member_npub and m["status"] == "active" and m["expires_at"] > now:
                 g = self.groups[gid]
+                if kind and g.get("kind") != kind:
+                    continue
                 rows.append({**g, "role": m["role"]})
         rows.sort(key=lambda r: (r["created_at"], r["group_id"]))
         page = rows[skip: skip + size]
         return {"groups": page, "total": len(rows), "limit": size, "offset": skip}
 
     async def list_invites_for(self, member_npub, *, limit=20, offset=0):
+        from tollbooth.clock import now_int
         size, skip = page_bounds(limit, offset)
-        now = int(time.time())
+        now = now_int()
         rows = []
         for (gid, npub), m in self.members.items():
-            if npub != member_npub or m["status"] != "invited" or m["expires_at"] <= now:
+            if m["status"] != "invited" or m["expires_at"] <= now:
+                continue
+            if npub != member_npub and m.get("custodian_npub") != member_npub:
                 continue
             if gid not in self.groups:
                 continue
             rows.append({
-                "group_id": gid, "role": m["role"], "status": m["status"],
-                "invited_by": m["invited_by"], "expires_at": m["expires_at"],
+                "group_id": gid, "team_id": gid, "member_npub": npub, "role": m["role"],
+                "status": m["status"], "invited_by": m["invited_by"], "expires_at": m["expires_at"],
+                "custodian_npub": m.get("custodian_npub") or "",
                 "owner_npub": self.groups[gid]["owner_npub"],
             })
         rows.sort(key=lambda r: r["group_id"])
         return {"invites": rows[skip: skip + size], "total": len(rows), "limit": size, "offset": skip}
 
-    async def put_invite(self, group_id, member_npub, *, role, invited_by, expires_at):
+    async def put_invite(self, group_id, member_npub, *, role, invited_by, expires_at,
+                         custodian_npub="", membership_ttl=0):
+        from tollbooth.clock import now_int
         current = self.members.get((group_id, member_npub))
-        if current and current["status"] == "active" and current["expires_at"] > time.time():
+        if current and current["status"] == "active" and current["expires_at"] > now_int():
             return False
         self.members[(group_id, member_npub)] = {
             "group_id": group_id, "member_npub": member_npub, "role": role,
             "status": "invited", "invited_by": invited_by,
             "expires_at": int(expires_at), "envelope": "",
+            "custodian_npub": custodian_npub or "", "membership_ttl": int(membership_ttl),
         }
         return True
 
@@ -121,10 +138,13 @@ class MemoryGroupStore:
         if not row:
             return None
         out = dict(row)
-        if out["status"] != "active" or out["expires_at"] <= time.time():
+        from tollbooth.clock import now_int
+        if out["status"] != "active" or out["expires_at"] <= now_int():
             out["envelope"] = "" if out["status"] != "active" else out.get("envelope", "")
-            if out["status"] == "active" and out["expires_at"] <= time.time():
+            if out["status"] == "active" and out["expires_at"] <= now_int():
                 out["envelope"] = ""
+        out.setdefault("custodian_npub", "")
+        out.setdefault("membership_ttl", 0)
         return out
 
     async def activate(self, group_id, member_npub, *, envelope, expires_at):
@@ -135,6 +155,30 @@ class MemoryGroupStore:
         row["envelope"] = envelope
         row["expires_at"] = int(expires_at)
         return True
+
+    async def update_member(self, group_id, member_npub, *, role, envelope, expires_at):
+        row = self.members.get((group_id, member_npub))
+        if not row or row["status"] != "active":
+            return False
+        row["role"] = role
+        row["envelope"] = envelope
+        row["expires_at"] = int(expires_at)
+        return True
+
+    async def set_owner(self, group_id, owner_npub):
+        row = self.groups.get(group_id)
+        if not row:
+            return False
+        row["owner_npub"] = owner_npub
+        return True
+
+    async def count_active(self, group_id):
+        from tollbooth.clock import now_int
+        now = now_int()
+        return sum(
+            1 for (gid, _), m in self.members.items()
+            if gid == group_id and m["status"] == "active" and m["expires_at"] > now
+        )
 
     async def drop_invite(self, group_id, member_npub):
         row = self.members.get((group_id, member_npub))
@@ -147,8 +191,9 @@ class MemoryGroupStore:
         return self.members.pop((group_id, member_npub), None) is not None
 
     async def list_members(self, group_id, *, limit=20, offset=0, status="active"):
+        from tollbooth.clock import now_int
         size, skip = page_bounds(limit, offset)
-        now = int(time.time())
+        now = now_int()
         rows = []
         for (gid, _), m in self.members.items():
             if gid != group_id or m["status"] != status:
@@ -158,6 +203,7 @@ class MemoryGroupStore:
             rows.append({
                 "member_npub": m["member_npub"], "role": m["role"], "status": m["status"],
                 "invited_by": m["invited_by"], "expires_at": m["expires_at"],
+                "custodian_npub": m.get("custodian_npub") or "",
             })
         rows.sort(key=lambda r: r["member_npub"])
         page = rows[skip: skip + size]
@@ -171,7 +217,10 @@ class MemoryGroupStore:
     async def drop_npub(self, npub):
         for gid, g in list(self.groups.items()):
             if g["owner_npub"] == npub:
-                await self.dissolve(gid)
+                if await self.count_active(gid) <= 1:
+                    await self.dissolve(gid)
+                else:
+                    await self.remove_member(gid, npub)
         self.members = {k: v for k, v in self.members.items() if k[1] != npub}
 
 
@@ -351,7 +400,7 @@ async def test_invite_goes_through_send_approval(setup):
     courier = MagicMock()
     courier._exchange = FakeExchange(candidates=[])
     rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
-    with patch("tollbooth.tools.groups.send_approval_request", AsyncMock(return_value={
+    with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
         "success": True, "nonce": NONCE,
     })) as sent:
         r = await tools["invite_group_member"](
@@ -524,7 +573,7 @@ async def test_holder_remove_needs_step_up_direct_nostr_does_not(setup):
     courier = MagicMock()
     courier._exchange = FakeExchange(candidates=[])
     rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
-    with patch("tollbooth.tools.groups.send_approval_request", AsyncMock(return_value={
+    with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
         "success": True, "nonce": "step-1", "courier_url": "https://courier.example/#exp=1",
         "answerable_until": int(time.time()) + 60,
     })):
@@ -566,55 +615,89 @@ class _GroupFakeVault:
         params = list(params or [])
         sql = " ".join(query.split())
         if sql.startswith("INSERT INTO groups"):
-            gid, owner, kind, data, created = params
+            gid, owner, kind, data, created, parent_id = params
             self.groups[gid] = {
                 "group_id": gid, "owner_npub": owner, "kind": kind,
-                "data_enc": data, "created_at": created,
+                "data_enc": data, "created_at": created, "parent_id": parent_id,
             }
             return {"rows": []}
         if sql.startswith("INSERT INTO group_members"):
-            gid, member, role, status, envelope, invited_by, expires = params
+            gid, member, role, status, envelope, invited_by, expires, custodian, ttl = params
             self.members[(gid, member)] = {
                 "group_id": gid, "member_npub": member, "role": role, "status": status,
                 "envelope_enc": envelope, "invited_by": invited_by, "expires_at": int(expires),
+                "custodian_npub": custodian, "membership_ttl": int(ttl),
             }
             return {"rows": []}
-        if sql.startswith("SELECT group_id, owner_npub, kind, data_enc, created_at FROM groups"):
+        if sql.startswith("SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM groups WHERE group_id"):
             row = self.groups.get(params[0])
             return {"rows": [row] if row else []}
+        if sql.startswith("SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM groups WHERE owner_npub"):
+            rows = [row for row in self.groups.values() if row["owner_npub"] == params[0]]
+            rows.sort(key=lambda r: (r["created_at"], r["group_id"]))
+            return {"rows": rows}
         if "SELECT COUNT(*) AS invited FROM group_members m" in sql:
             member, status, now = params
             n = sum(
                 1 for (gid, npub), m in self.members.items()
-                if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups
+                if (npub == member or m.get("custodian_npub") == member)
+                and m["status"] == status and m["expires_at"] > now and gid in self.groups
             )
             return {"rows": [{"invited": n}]}
-        if sql.startswith("SELECT m.group_id, m.role, m.status, m.invited_by, m.expires_at, g.owner_npub"):
+        if sql.startswith("SELECT m.group_id, m.member_npub, m.role, m.status, m.invited_by, m.expires_at"):
             member, status, now, limit, offset = params
             rows = []
             for (gid, npub), m in self.members.items():
-                if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups:
+                if (npub == member or m.get("custodian_npub") == member) and m["status"] == status and m["expires_at"] > now and gid in self.groups:
                     rows.append({**m, "owner_npub": self.groups[gid]["owner_npub"]})
             rows.sort(key=lambda r: r["group_id"])
             return {"rows": rows[offset: offset + limit]}
         if "SELECT COUNT(*) AS n FROM group_members m" in sql:
-            member, status, now = params
-            n = sum(
-                1 for (gid, npub), m in self.members.items()
-                if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups
-            )
+            if "g.kind =" in sql:
+                member, status, now, kind = params
+                n = sum(
+                    1 for (gid, npub), m in self.members.items()
+                    if npub == member and m["status"] == status and m["expires_at"] > now
+                    and gid in self.groups and self.groups[gid].get("kind") == kind
+                )
+            else:
+                member, status, now = params
+                n = sum(
+                    1 for (gid, npub), m in self.members.items()
+                    if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups
+                )
             return {"rows": [{"n": n}]}
         if "JOIN groups g" in sql:
-            member, status, now, limit, offset = params
+            if "g.kind =" in sql:
+                member, status, now, kind, limit, offset = params
+            else:
+                member, status, now, limit, offset = params
+                kind = ""
             rows = []
             for (gid, npub), m in self.members.items():
                 if npub == member and m["status"] == status and m["expires_at"] > now and gid in self.groups:
+                    if kind and self.groups[gid].get("kind") != kind:
+                        continue
                     rows.append({**self.groups[gid], "role": m["role"]})
             rows.sort(key=lambda r: (r["created_at"], r["group_id"]))
             return {"rows": rows[offset: offset + limit]}
         if sql.startswith("SELECT group_id, member_npub, role, status, envelope_enc"):
             row = self.members.get((params[0], params[1]))
             return {"rows": [row] if row else []}
+        if sql.startswith("UPDATE group_members SET role"):
+            role, envelope, expires, gid, member, wanted = params
+            row = self.members.get((gid, member))
+            if row and row["status"] == wanted:
+                row.update(role=role, envelope_enc=envelope, expires_at=int(expires))
+                return {"rows": [{"member_npub": member}]}
+            return {"rows": []}
+        if sql.startswith("UPDATE groups SET owner_npub"):
+            owner, gid = params
+            row = self.groups.get(gid)
+            if row:
+                row["owner_npub"] = owner
+                return {"rows": [{"group_id": gid}]}
+            return {"rows": []}
         if sql.startswith("UPDATE group_members SET status"):
             status, envelope, expires, gid, member, wanted = params
             row = self.members.get((gid, member))
@@ -644,7 +727,7 @@ class _GroupFakeVault:
                 gid, status = params
                 n = sum(1 for (g, _), m in self.members.items() if g == gid and m["status"] == status)
             return {"rows": [{"n": n}]}
-        if sql.startswith("SELECT member_npub, role, status, invited_by, expires_at FROM group_members"):
+        if sql.startswith("SELECT member_npub, role, status, invited_by, expires_at, custodian_npub FROM group_members"):
             if "expires_at > $3" in sql:
                 gid, status, now, limit, offset = params
                 rows = [
@@ -728,3 +811,158 @@ async def test_get_group_and_dissolve(setup):
         gone = await tools["dissolve_group"](npub=owner, group_id=gid)
     assert gone["success"] and gone["dissolved"]
     assert await rt.groups.get(gid) is None
+
+
+# FolioSteward production contract. The frontend calls these names and
+# arguments; a later rename must keep them working as aliases.
+FOLIO_GROUP_TOOLS = (
+    "create_group",
+    "list_groups",
+    "list_my_group_invites",
+    "get_group",
+    "invite_group_member",
+    "accept_group_invite",
+    "decline_group_invite",
+    "leave_group",
+    "remove_group_member",
+    "list_group_members",
+    "dissolve_group",
+)
+
+
+@pytest.mark.asyncio
+async def test_folio_frontend_group_tool_names_stay_registered(setup):
+    rt, _, owner, _, _ = setup
+    await _hold(rt, owner)
+    tools = _register(rt)
+    for name in FOLIO_GROUP_TOOLS:
+        assert name in tools, name
+
+
+@pytest.mark.asyncio
+async def test_folio_invite_and_list_members_keep_group_id_and_member_npub(setup):
+    """FolioSteward frontend/src/lib/mcp.ts calls these two tools by name."""
+    rt, _, owner, steward, _ = setup
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    tools = _register(rt)
+    created = await tools["create_group"](npub=owner, name="Lower Meadow", kind="family_office")
+    assert created["success"]
+    gid = created["group"]["group_id"]
+    assert created["group"]["kind"] == "family_office"
+    assert created["your_roles"] == ["principal"]
+
+    courier = MagicMock()
+    courier._exchange = FakeExchange(candidates=[])
+    rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
+    with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
+        "success": True, "nonce": NONCE,
+    })):
+        invited = await tools["invite_group_member"](
+            npub=owner, group_id=gid, member_npub=steward, role="steward",
+        )
+    assert invited["success"] and invited["nonce"] == NONCE
+    pending = await rt.groups.get_member(gid, steward)
+    assert pending is not None and pending["status"] == "invited" and pending["role"] == "steward"
+
+    listed_invited = await tools["list_group_members"](
+        npub=owner, group_id=gid, status="invited", limit=20, offset=0,
+    )
+    assert listed_invited["success"]
+    assert listed_invited["group_id"] == gid
+    assert listed_invited["members"][0]["member_npub"] == steward
+    assert listed_invited["your_roles"] == ["principal"]
+
+    await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
+    grant = sign_group_membership(
+        steward, owner, rt._nsec, group_id=gid, role="steward", origin="invite",
+        challenge_hash=CHALLENGE, approver_sig="ab" * 64, approver_event_id="seal-1",
+    )
+    await rt.groups.activate(
+        gid, steward, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
+    )
+    listed = await tools["list_group_members"](npub=owner, group_id=gid, status="active", limit=20, offset=0)
+    assert listed["success"] and listed["group_id"] == gid and listed["total"] == 2
+    assert {m["member_npub"] for m in listed["members"]} == {owner, steward}
+    assert all("member_npub" in m and "role" in m and "status" in m for m in listed["members"])
+
+    got = await tools["get_group"](npub=steward, group_id=gid)
+    assert got["success"] and got["group"]["group_id"] == gid
+    accepted_shape = await tools["accept_group_invite"](npub=steward, group_id=gid, nonce=NONCE)
+    # Already a member: invite is no longer open. The argument names still bind.
+    assert accepted_shape["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_default_membership_lasts_until_removed_ten_year_envelope(setup):
+    rt, _, owner, _, _ = setup
+    await _hold(rt, owner)
+    tools = _register(rt)
+    before = int(time.time())
+    created = await tools["create_group"](npub=owner, name="Office")
+    gid = created["group"]["group_id"]
+    row = await rt.groups.get_member(gid, owner)
+    assert row is not None
+    # Until-removed is stored as a far NIP-40 expiration, not a short grant TTL.
+    assert row["expires_at"] >= before + 9 * 365 * 24 * 3600
+    claims = verify_group_membership(
+        json.dumps(json.loads(row["envelope"])["grant"]),
+        expected_member_npub=owner, expected_group_id=gid, expected_role="principal",
+    )
+    assert claims["expiration"] >= before + 9 * 365 * 24 * 3600
+
+
+@pytest.mark.asyncio
+async def test_owner_forget_dissolves_only_when_sole_member(setup):
+    """An owner's forget dissolves a team only when they are its sole member."""
+    rt, _, owner, steward, _ = setup
+    await _hold(rt, owner)
+    tools = _register(rt)
+    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
+    grant = sign_group_membership(
+        steward, owner, rt._nsec, group_id=gid, role="steward", origin="invite",
+        challenge_hash=CHALLENGE, approver_sig="ab" * 64, approver_event_id="seal-1",
+    )
+    await rt.groups.activate(
+        gid, steward, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
+    )
+    await rt.groups.drop_npub(owner)
+    assert await rt.groups.get(gid) is not None
+    assert await rt.groups.get_member(gid, steward) is not None
+    sole = (await tools["create_group"](npub=owner, name="Alone"))["group"]["group_id"]
+    await rt.groups.drop_npub(owner)
+    assert await rt.groups.get(sole) is None
+
+
+@pytest.mark.asyncio
+async def test_group_policy_invite_and_remove_roles_still_gate(setup):
+    rt, _, owner, steward, staff = setup
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    await _hold(rt, staff)
+    tools = _register(rt)
+    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    for npub, role in ((steward, "steward"), (staff, "staff")):
+        await rt.groups.put_invite(gid, npub, role=role, invited_by=owner, expires_at=int(time.time()) + 60)
+        grant = sign_group_membership(
+            npub, owner, rt._nsec, group_id=gid, role=role, origin="invite",
+            challenge_hash=CHALLENGE, approver_sig="ab" * 64, approver_event_id="seal-1",
+        )
+        await rt.groups.activate(
+            gid, npub, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
+        )
+    courier = MagicMock()
+    courier._exchange = FakeExchange(candidates=[])
+    rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
+    with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
+        "success": True, "nonce": NONCE,
+    })):
+        invited = await tools["invite_group_member"](
+            npub=steward, group_id=gid, member_npub=_npub(), role="staff",
+        )
+    assert invited["success"]
+    refused = await tools["invite_group_member"](
+        npub=staff, group_id=gid, member_npub=_npub(), role="advisor",
+    )
+    assert refused["success"] is False

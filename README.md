@@ -268,26 +268,33 @@ and `forget_credentials` only when the whole row should go.
 | `revoke_holder_grants` | Free | Drop selected holder grants, or every holder grant; a holder signing out needs no step-up, any other revoke from a holder session needs a Secure Courier confirmation |
 | `revoke_peer_grants` | Free | Drop selected peer grants, or every peer grant; `revoke_peer_grant` remains the one-peer path |
 
-### Groups (opt-in)
+### Teams (opt-in)
 
-Set `group_policy` on `OperatorRuntime` to register role-scoped groups. A
-group is owned by one npub. Members join by signed Secure Courier consent
-and hold one of the operator's role names. List tools take `limit` and
-`offset`. `require_group_role` gates a group's records; responses can carry
+Set `team_policy` (or the older `group_policy`) on `OperatorRuntime` to
+register teams. A team is owned by one npub and named everywhere by
+`team_id@home_operator_npub`. Members join by signed Secure Courier consent
+and hold one of the operator's role names. Each role maps onto `manage`,
+`act`, `view` and `fund`. List tools take `limit` and `offset`.
+`require_group_role` still gates a team's records; responses can carry
 `your_roles`. Paying for a member stays on the peer-grant tools above.
+
+The previous `*_group_*` names and `group_id` stay as aliases for one
+release.
 
 | Tool | Cost | Purpose |
 |------|------|---------|
-| `create_group` | Free | Create a group the caller owns |
-| `list_groups` | Free | One page of groups the caller belongs to, with `your_roles` |
-| `get_group` | Free | One group the caller belongs to |
-| `invite_group_member` | Free | Invite an npub in a named role; they accept by DM |
-| `accept_group_invite` | Free | Collect the invitee's signed reply and record membership |
-| `decline_group_invite` | Free | Decline an open invite |
-| `leave_group` | Free | Leave a group; the owner dissolves instead |
-| `remove_group_member` | Free | Remove another member; a holder session steps up first |
-| `list_group_members` | Free | One page of members, with the caller's `your_roles` |
-| `dissolve_group` | Free | Dissolve a group the caller owns; a holder session steps up first |
+| `create_team` | Free | Create a team the caller owns |
+| `list_teams` | Free | One page of teams the caller belongs to, with `your_roles` |
+| `get_team` | Free | One team the caller belongs to |
+| `invite_team_member` | Free | Invite an npub in a named role; they accept by DM |
+| `accept_team_invite` | Free | Collect the signed reply and record membership |
+| `decline_team_invite` | Free | Decline an open invite |
+| `update_team_member` | Free | Change a role or expiry; consent when the role gains manage or fund |
+| `leave_team` | Free | Leave a team; the owner transfers or dissolves instead |
+| `remove_team_member` | Free | Remove another member; a holder session steps up first |
+| `list_team_members` | Free | One page of members, with the caller's `your_roles` |
+| `transfer_team` | Free | Hand a team to another active member |
+| `dissolve_team` | Free | Dissolve a team the caller owns; a holder session steps up first |
 
 ### Nostr Profile
 

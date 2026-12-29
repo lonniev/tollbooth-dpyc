@@ -24,6 +24,7 @@ import time
 import uuid
 from typing import Any
 
+from tollbooth.clock import now as clock_now
 from tollbooth.npub import npub_to_hex
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,9 @@ PEER_GRANT_ORIGINS = ("peer", "patron")
 # owned by another npub. Distinct tags so it cannot pass as a peer grant.
 GROUP_MEMBERSHIP_TAG = "dpyc-group-membership"
 GROUP_MEMBERSHIP_LABEL = "dpyc.group_membership"
-# Who consented: the owner creating the group, or the invitee accepting.
-GROUP_MEMBERSHIP_ORIGINS = ("owner", "invite")
+# Who consented: the owner creating the team, the invitee accepting, or a
+# custodian accepting on a member's behalf.
+GROUP_MEMBERSHIP_ORIGINS = ("owner", "invite", "custodian")
 # Membership lasts until leave/remove/dissolve. The envelope still carries
 # NIP-40 expiration, set far enough out that revocation is the live control.
 DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS = 10 * 365 * 24 * 3600
@@ -115,7 +117,7 @@ def sign_identity_credential(
     except Exception as e:
         raise IdentityCredentialError(f"Invalid citizen npub: {e}") from e
 
-    now = int(time.time())
+    now = int(clock_now())
     expiration = now + ttl_seconds
     jti = str(uuid.uuid4())
 
@@ -233,7 +235,7 @@ def verify_identity_credential(
         raise IdentityCredentialError(
             f"Invalid expiration tag: {e}"
         ) from e
-    if expiration < time.time():
+    if expiration < clock_now():
         raise IdentityCredentialError("Credential has expired.")
 
     # 4. Extract JTI from d-tag
@@ -422,7 +424,7 @@ def _sign_grant(
     except Exception as e:
         raise IdentityCredentialError(f"Invalid patron npub: {e}") from e
 
-    now = int(time.time())
+    now = int(clock_now())
     # Allow non-positive ttl so callers/tests can mint already-expired grants;
     # verification rejects those via the expiration check.
     expiration = now + int(ttl_seconds)
@@ -558,13 +560,16 @@ def sign_group_membership(
     approver_sig: str,
     approver_event_id: str,
     ttl_seconds: int = DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS,
+    custodian_npub: str = "",
 ) -> str:
-    """Sign a kind-30080 Operator group-membership envelope.
+    """Sign a kind-30080 Operator membership envelope.
 
-    *origin* is ``"owner"`` when the owner creates the group (their npub
-    proof on the call is the consent) or ``"invite"`` when the invitee
-    accepts by signed reply. The ``p`` tag is the member. Extra tags:
-    ``group``, ``role``, ``owner`` (hex), ``origin``, ``approver``.
+    *origin* is ``"owner"`` when the owner creates the team (their npub
+    proof on the call is the consent), ``"invite"`` when the invitee
+    accepts by signed reply, or ``"custodian"`` when a named custodian
+    accepts for the member. The ``p`` tag is the member. Extra tags:
+    ``group``, ``role``, ``owner`` (hex), ``origin``, ``approver``, and
+    ``custodian`` when a custodian accepted.
     """
     if origin not in GROUP_MEMBERSHIP_ORIGINS:
         raise IdentityCredentialError(f"origin must be one of {GROUP_MEMBERSHIP_ORIGINS}.")
@@ -579,9 +584,37 @@ def sign_group_membership(
         raise IdentityCredentialError(f"Invalid npub: {e}") from e
     if origin == "owner" and member_hex != owner_hex:
         raise IdentityCredentialError("The owner membership names the owner as the member.")
-    if origin == "invite" and member_hex == owner_hex:
+    if origin in ("invite", "custodian") and member_hex == owner_hex:
         raise IdentityCredentialError("The owner is already a member; they are not invited.")
-    approver_hex = owner_hex if origin == "owner" else member_hex
+    custodian_hex = ""
+    if origin == "custodian":
+        if not custodian_npub:
+            raise IdentityCredentialError("custodian_npub is required.")
+        try:
+            custodian_hex = npub_to_hex(custodian_npub, strict=False)
+        except Exception as e:
+            raise IdentityCredentialError(f"Invalid npub: {e}") from e
+        if custodian_hex == member_hex:
+            raise IdentityCredentialError("The custodian is not the member.")
+        approver_hex = custodian_hex
+    elif origin == "owner":
+        approver_hex = owner_hex
+    else:
+        approver_hex = member_hex
+    extra_tags = [
+        ["group", group_id],
+        ["role", role],
+        ["owner", owner_hex],
+    ]
+    extra_content = {
+        "owner_npub": owner_npub,
+        "group_id": group_id,
+        "role": role,
+        "origin": origin,
+    }
+    if custodian_hex:
+        extra_tags.append(["custodian", custodian_hex])
+        extra_content["custodian_npub"] = custodian_npub
     return _sign_grant(
         member_npub, operator_nsec,
         tag=GROUP_MEMBERSHIP_TAG, label=GROUP_MEMBERSHIP_LABEL,
@@ -592,17 +625,8 @@ def sign_group_membership(
             ["approver_sig", approver_sig],
             ["approver_event_id", approver_event_id],
         ],
-        extra_tags=[
-            ["group", group_id],
-            ["role", role],
-            ["owner", owner_hex],
-        ],
-        extra_content={
-            "owner_npub": owner_npub,
-            "group_id": group_id,
-            "role": role,
-            "origin": origin,
-        },
+        extra_tags=extra_tags,
+        extra_content=extra_content,
     )
 
 
@@ -656,18 +680,32 @@ def verify_group_membership(
         member_hex = npub_to_hex(expected_member_npub, strict=False)
     except Exception as e:
         raise IdentityCredentialError("wrong_npub") from e
-    approver = owner_hex if origin == "owner" else member_hex
+    custodian_hex = _get_tag_value(tags, "custodian") or ""
+    if origin == "owner":
+        approver = owner_hex
+    elif origin == "custodian":
+        if not custodian_hex:
+            raise IdentityCredentialError("malformed")
+        approver = custodian_hex
+    else:
+        approver = member_hex
     if claims["approver"] != approver:
         raise IdentityCredentialError("wrong_approver")
     if origin == "owner" and member_hex != owner_hex:
         raise IdentityCredentialError("wrong_owner")
-    return {
+    out = {
         **claims,
         "member_npub": expected_member_npub,
         "owner_npub": owner_npub,
         "group_id": expected_group_id,
         "role": role,
     }
+    if custodian_hex:
+        try:
+            out["custodian_npub"] = _hex_to_npub(custodian_hex)
+        except Exception as e:
+            raise IdentityCredentialError("malformed") from e
+    return out
 
 
 def _verify_grant(
@@ -721,7 +759,7 @@ def _verify_grant(
         expiration = int(expiration_str)
     except (ValueError, TypeError) as e:
         raise IdentityCredentialError("malformed") from e
-    if expiration < time.time():
+    if expiration < clock_now():
         raise IdentityCredentialError("expired")
 
     jti = _get_tag_value(event.tags, "d")
