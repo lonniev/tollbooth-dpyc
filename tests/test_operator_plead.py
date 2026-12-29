@@ -15,7 +15,6 @@ from types import SimpleNamespace
 import pytest
 from pynostr.key import PrivateKey
 
-from tollbooth import runtime as rt_mod
 from tollbooth.nostr_credentials import (
     DM_EXPIRES_IN_MAX,
     OTHER_DM_EXPIRES_IN,
@@ -87,16 +86,6 @@ class _FakeExchange:
         return True
 
 
-class _Inline:
-    """A Thread that runs its target at once, so a test sees what it sent."""
-
-    def __init__(self, target, daemon=None):
-        self._target = target
-
-    def start(self):
-        self._target()
-
-
 def _runtime(exchange) -> SimpleNamespace:
     async def sender():
         return (exchange, SELF) if exchange is not None else None
@@ -105,11 +94,6 @@ def _runtime(exchange) -> SimpleNamespace:
     rt.plead = lambda cause, message: OperatorRuntime.plead(rt, cause, message)
     rt.plea_resolved = lambda cause, message: OperatorRuntime.plea_resolved(rt, cause, message)
     return rt
-
-
-@pytest.fixture(autouse=True)
-def _inline_threads(monkeypatch):
-    monkeypatch.setattr(rt_mod.threading, "Thread", _Inline)
 
 
 @pytest.mark.asyncio

@@ -194,7 +194,7 @@ so it inherits `purchase_credits` exactly. Read from the code, not changed:
 - The debit fails the whole call when the balance is short
   (`runtime.py` `_apply_billing`, `_do_debit`). The Operator then gets
   `authority_insufficient_balance`, the patron sees a be-patient message, and the
-  Operator is sent one reminder per ~10 minutes, from a throwaway key to its own npub (`_dun_self_low_cert_balance`).
+  Operator is sent one reminder per ~10 minutes, from a throwaway key to its own npub, and that send finishes before the refusal returns (`_dun_self_low_cert_balance`).
 - **Buying more from the Authority is the Operator's own act**: it calls its
   Authority's `purchase_credits`, which buys a tranche (`credit_deposit` makes each
   purchase a tranche). Nothing in the wheel does that automatically; the wheel shows

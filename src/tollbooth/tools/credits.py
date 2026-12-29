@@ -1089,11 +1089,10 @@ async def buy_credits(
         if authority_broke:
             authority_name = auth_info.get("name") or "this service's Authority"
             authority_npub = auth_info.get("npub", "")
-            courier = None
+            notified = False
             try:
-                courier = await rt.courier()
-                _dun_self_low_cert_balance(
-                    courier,
+                notified = await _dun_self_low_cert_balance(
+                    await rt.courier(),
                     rt.operator_npub(),
                     authority_name,
                     service_name or slug,
@@ -1103,16 +1102,14 @@ async def buy_credits(
                     authority_nip05=str(auth_info.get("nip05") or ""),
                 )
             except Exception:
-                logger.debug(
-                    "could not dispatch self low-cert-balance DM",
+                logger.warning(
+                    "could not send self low-cert-balance notice",
                     exc_info=True,
                 )
-            notified = (
-                courier is not None and getattr(courier, "_exchange", None) is not None
-            )
             refill = (
                 " The operator has been notified to refill it."
-                if notified else ""
+                if notified else
+                " The operator needs to refill it."
             )
             return {
                 "success": False,
