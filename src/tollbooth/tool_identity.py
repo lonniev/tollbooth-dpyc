@@ -226,6 +226,10 @@ REMOVE_TEAM_MEMBER_UUID              = "cefbf918-45ce-51b7-9302-e649765f8c4f"
 LEAVE_TEAM_UUID                      = "1d089814-e292-5741-b2f1-f793c459b887"
 DISSOLVE_TEAM_UUID                   = "ab0d0fd4-1f0d-5fd6-a9e9-b901314cac4d"
 TRANSFER_TEAM_UUID                   = "1a8baddd-f6bb-52a5-80fd-cb44e85401fb"
+ADD_TEAM_CHECKER_UUID                = "ea60d2bf-f5c4-5788-85cf-90989e5ffb5e"
+REMOVE_TEAM_CHECKER_UUID             = "c4a307ee-458f-5c7a-b2f0-3c4666534f4a"
+LIST_TEAM_CHECKERS_UUID              = "f706f28d-d0fe-5ece-962a-f7fb37cac3dc"
+CHECK_TEAM_MEMBER_UUID               = "be8bbb85-9b7f-5d7c-a0bf-b074d4179139"
 
 # Oracle delegation
 ORACLE_ABOUT_UUID                    = "0acf5be2-48de-56b1-a3c4-ff3e981f3e80"
@@ -654,6 +658,18 @@ _TEAM_LIST = [
     ToolIdentity(tool_id=TRANSFER_TEAM_UUID, capability="transfer_team", category="free",
                  title="Transfer team", behavior=WRITES_REMOTE,
                  intent="Hand a team the caller owns to another active member."),
+    ToolIdentity(tool_id=ADD_TEAM_CHECKER_UUID, capability="add_team_checker", category="free",
+                 title="Add team checker", behavior=WRITES,
+                 intent="Allow an Operator to call check_team_member for this team."),
+    ToolIdentity(tool_id=REMOVE_TEAM_CHECKER_UUID, capability="remove_team_checker", category="free",
+                 title="Remove team checker", behavior=DELETES,
+                 intent="Remove an Operator from this team's checker list."),
+    ToolIdentity(tool_id=LIST_TEAM_CHECKERS_UUID, capability="list_team_checkers", category="free",
+                 title="List team checkers", behavior=READS,
+                 intent="List one page of Operators that may check this team."),
+    ToolIdentity(tool_id=CHECK_TEAM_MEMBER_UUID, capability="check_team_member", category="free",
+                 title="Check team member", behavior=READS,
+                 intent="Return a signed attestation that an npub holds a role on this team."),
 ]
 
 TEAM_IDENTITIES: dict[str, ToolIdentity] = {
