@@ -649,14 +649,44 @@ _GRANT_REASON_MESSAGES = {
 }
 
 
-def _grant_denial(reason: str) -> dict[str, Any]:
+def _grant_denial(reason: str, **extra: Any) -> dict[str, Any]:
     """Structured refusal of a proof grant, one line per reason, no key material."""
-    return {
+    denial = {
         "success": False,
         "error_code": _error_codes().PROOF_INVALID,
         "reason": reason,
         "error": _GRANT_REASON_MESSAGES.get(reason, f"Invalid proof grant: {reason}."),
     }
+    denial.update({key: value for key, value in extra.items() if value is not None})
+    return denial
+
+
+def _grant_timing_fields(grant_json: str) -> dict[str, int]:
+    """``expires_at`` and ``lifetime_seconds`` from a grant event, if readable.
+
+    Used when verification already established the grant is expired, so the
+    signed timestamps are known even though claims were not returned.
+    """
+    try:
+        event = json.loads(grant_json)
+        expiration = None
+        for tag in event.get("tags") or []:
+            if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "expiration":
+                expiration = int(tag[1])
+                break
+        created = int(event["created_at"])
+    except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+        return {}
+    if expiration is None:
+        return {}
+    return {"expires_at": expiration, "lifetime_seconds": expiration - created}
+
+
+def _claims_timing_fields(claims: dict[str, Any]) -> dict[str, int]:
+    """Lifetime fields from verified grant claims."""
+    expires_at = int(claims["expiration"])
+    created = int(claims["created_at"])
+    return {"expires_at": expires_at, "lifetime_seconds": expires_at - created}
 
 
 def _error_codes() -> Any:
@@ -734,7 +764,9 @@ async def require_held_grant(
             expected_operator_hex=operator_hex,
         )
     except IdentityCredentialError as exc:
-        return _grant_denial(str(exc) or PROOF_REASON_GRANT_MALFORMED)
+        reason = str(exc) or PROOF_REASON_GRANT_MALFORMED
+        extra = _grant_timing_fields(grant_json) if reason == PROOF_REASON_GRANT_EXPIRED else {}
+        return _grant_denial(reason, **extra)
 
     # Revocation: the patron's forget_credentials watermark. Unknown is
     # not "not revoked" — if the store cannot answer, refuse and say why.
@@ -747,6 +779,8 @@ async def require_held_grant(
             logger.warning("proof-grant revocation check unavailable: %s", exc)
             return _grant_denial(PROOF_REASON_REVOCATIONS_UNAVAILABLE)
         if revoked:
-            return _grant_denial(PROOF_REASON_GRANT_REVOKED)
+            revoked_extra: dict[str, Any] = dict(_claims_timing_fields(claims))
+            revoked_extra["revoked_before"] = await revocations.revoked_before(npub)
+            return _grant_denial(PROOF_REASON_GRANT_REVOKED, **revoked_extra)
 
     return None

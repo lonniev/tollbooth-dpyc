@@ -185,6 +185,37 @@ class TestRequireProofGrant:
         op_nsec, op_hex = operator
         r = await require_held_grant(patron, _envelope(_grant(op_nsec, patron, ttl=-5)), operator_hex=op_hex)
         assert r["reason"] == "expired"
+        assert set(r) >= {"success", "error_code", "reason", "error"}
+
+    @pytest.mark.asyncio
+    async def test_a_two_hour_grant_is_held_until_expiry_and_then_names_when_it_ended(
+        self, operator, patron, monkeypatch,
+    ):
+        issued = 1_800_000_000
+        clock = [float(issued)]
+        monkeypatch.setattr(time, "time", lambda: clock[0])
+        op_nsec, op_hex = operator
+        grant = _grant(op_nsec, patron, ttl=7200)
+        claims = verify_proof_grant(
+            grant, expected_patron_npub=patron, challenge_hash=CHALLENGE,
+            expected_operator_hex=op_hex,
+        )
+        assert claims["created_at"] == issued
+        assert claims["expiration"] == issued + 7200
+        envelope = _envelope(grant)
+
+        clock[0] = float(claims["expiration"] - 1)
+        assert await require_held_grant(patron, envelope, operator_hex=op_hex) is None
+
+        clock[0] = float(claims["expiration"] + 1)
+        refused = await require_held_grant(patron, envelope, operator_hex=op_hex)
+        assert refused is not None
+        assert refused["success"] is False
+        assert refused["error_code"] == ErrorCode.PROOF_INVALID
+        assert refused["reason"] == "expired"
+        assert "error" in refused
+        assert refused["expires_at"] == issued + 7200
+        assert refused["lifetime_seconds"] == 7200
 
     @pytest.mark.asyncio
     async def test_forget_credentials_revokes_every_grant(self, operator, patron):
@@ -193,10 +224,14 @@ class TestRequireProofGrant:
         before = _envelope(_grant(op_nsec, patron))
         assert await require_held_grant(patron, before, revocations=revocations, operator_hex=op_hex) is None
 
-        await revocations.revoke_all(patron)  # what forget_credentials does
+        watermark = await revocations.revoke_all(patron)  # what forget_credentials does
 
         r = await require_held_grant(patron, before, revocations=revocations, operator_hex=op_hex)
         assert r["error_code"] == ErrorCode.PROOF_INVALID and r["reason"] == "revoked"
+        assert set(r) >= {"success", "error_code", "reason", "error"}
+        assert r["revoked_before"] == watermark
+        assert r["lifetime_seconds"] == 3600
+        assert r["expires_at"]
 
     @pytest.mark.asyncio
     async def test_unreadable_revocation_store_refuses_fail_closed(self, operator, patron):

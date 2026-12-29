@@ -24,10 +24,13 @@ same code from the redirect.
 
 from __future__ import annotations
 
+import json
+import logging
 import secrets
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from fastmcp.server.auth.auth import (
@@ -81,6 +84,35 @@ _BODY = "dpyc.body"
 # A signed request's NIP-98 credential, restated as a bearer: FastMCP admits
 # only the Bearer scheme to an authenticated route.
 _SIGNED_BEARER = "nostr."
+
+logger = logging.getLogger(__name__)
+
+# Stable prefixes of the token endpoint's invalid_grant error_description.
+# The MCP handler turns a missing refresh token into a generic description
+# and does not catch TokenError from load_refresh_token, so the reason is
+# recorded here and written onto the HTTP body after the handler returns.
+HOLDER_RESET_REFRESH_REPLAYED = "holder_reset:refresh_replayed"
+REFRESH_EXPIRED = "refresh_expired"
+REFRESH_UNKNOWN = "refresh_unknown"
+HOLDER_RESET_REVOKED = "revoked"
+
+_REFRESH_REFUSAL: ContextVar[str | None] = ContextVar("refresh_refusal", default=None)
+_REFRESH_REFUSAL_DESCRIPTIONS = {
+    HOLDER_RESET_REFRESH_REPLAYED: (
+        f"{HOLDER_RESET_REFRESH_REPLAYED}: this refresh token was already used, "
+        "so the holder was reset"
+    ),
+    REFRESH_EXPIRED: f"{REFRESH_EXPIRED}: this refresh token has expired",
+    REFRESH_UNKNOWN: f"{REFRESH_UNKNOWN}: this refresh token is unknown",
+}
+
+
+def _note_refresh_refusal(code: str) -> None:
+    _REFRESH_REFUSAL.set(code)
+
+
+def _short_holder_id(holder_id: str) -> str:
+    return holder_id[:8]
 
 
 def _request_token() -> AccessToken | None:
@@ -158,6 +190,7 @@ class HolderAuthProvider(OAuthProvider):
 
     def get_middleware(self) -> list:
         return [
+            Middleware(_NameRefreshRefusal),  # type: ignore[arg-type]
             Middleware(_AnswerUnavailable),  # type: ignore[arg-type]
             Middleware(_LimitRegistration),  # type: ignore[arg-type]
             Middleware(_AuthorizeByFetch),  # type: ignore[arg-type]
@@ -166,7 +199,8 @@ class HolderAuthProvider(OAuthProvider):
             Middleware(AuthContextMiddleware),  # type: ignore[arg-type]
         ]
 
-    async def _forget_holder(self, holder_id: str) -> None:
+    async def _forget_holder(self, holder_id: str, *, reason: str) -> None:
+        logger.info("Holder reset: holder=%s reason=%s", _short_holder_id(holder_id), reason)
         await (await self._store()).forget_holder(holder_id)
         self._verified = {
             k: v for k, v in self._verified.items() if (v[0].claims or {}).get("holder") != holder_id
@@ -263,13 +297,16 @@ class HolderAuthProvider(OAuthProvider):
         store = await self._store()
         row = await store.token(refresh_token, "refresh")
         if row is None or row.client_id != client.client_id:
+            _note_refresh_refusal(REFRESH_UNKNOWN)
             return None
         if row.spent:
             # A rotated refresh token came back: whoever holds it is not the
             # client that rotated it. Disconnect the holder.
-            await self._forget_holder(row.holder_id)
+            await self._forget_holder(row.holder_id, reason=HOLDER_RESET_REFRESH_REPLAYED)
+            _note_refresh_refusal(HOLDER_RESET_REFRESH_REPLAYED)
             return None
         if not row.live:
+            _note_refresh_refusal(REFRESH_EXPIRED)
             return None
         return RefreshToken(
             token=refresh_token,
@@ -332,7 +369,68 @@ class HolderAuthProvider(OAuthProvider):
         kind: TokenKind = "refresh" if isinstance(token, RefreshToken) else "access"
         row = await (await self._store()).token(token.token, kind)
         if row is not None:
-            await self._forget_holder(row.holder_id)
+            await self._forget_holder(row.holder_id, reason=HOLDER_RESET_REVOKED)
+
+
+class _NameRefreshRefusal:
+    """Put the refresh refusal reason on the token endpoint's HTTP body.
+
+    ``load_refresh_token`` still returns None, as the provider contract and
+    ``/revoke`` require. The MCP token handler then answers ``invalid_grant``
+    with a generic description, and does not catch ``TokenError`` from that
+    load. This middleware rewrites ``error_description`` so it begins with
+    the stable code recorded for this request.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not (scope["type"] == "http" and scope["path"] == "/token" and scope["method"] == "POST"):
+            await self.app(scope, receive, send)
+            return
+        reset = _REFRESH_REFUSAL.set(None)
+        start: dict[str, Any] = {}
+        body = bytearray()
+
+        async def keep(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                start.update(message)
+            elif message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+                if message.get("more_body"):
+                    return
+                await _send_named_refresh_refusal(start, bytes(body), send)
+            else:
+                await send(message)
+
+        try:
+            await self.app(scope, receive, keep)
+        finally:
+            _REFRESH_REFUSAL.reset(reset)
+
+
+async def _send_named_refresh_refusal(
+    start: dict[str, Any], body: bytes, send: Send,
+) -> None:
+    code = _REFRESH_REFUSAL.get()
+    headers = list(start.get("headers") or [])
+    status = int(start.get("status", 500))
+    payload = body
+    if code in _REFRESH_REFUSAL_DESCRIPTIONS:
+        try:
+            parsed = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict) and parsed.get("error") == "invalid_grant":
+            parsed["error_description"] = _REFRESH_REFUSAL_DESCRIPTIONS[code]
+            payload = json.dumps(parsed, separators=(",", ":")).encode()
+            headers = [
+                (name, value) for name, value in headers if name.lower() != b"content-length"
+            ]
+            headers.append((b"content-length", str(len(payload)).encode()))
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": payload})
 
 
 class _AnswerUnavailable:

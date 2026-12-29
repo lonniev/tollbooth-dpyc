@@ -142,6 +142,13 @@ Two clocks run independently:
 | Refresh token | 30 days, single use | replaced by a new one on every refresh |
 | Holder id | as long as the client keeps refreshing | the client revokes it (`/revoke`), or a spent refresh token is presented: either forgets the holder, its tokens and its wallet |
 | Grant for an npub | the patron's choice: default 2 hours, at most 90 days | calls for that npub return a proof error; the connection stays live |
+
+A refresh that the token endpoint refuses stays `invalid_grant`. The `error_description`
+begins with a stable code: `holder_reset:refresh_replayed` when a spent refresh token
+reset the holder, `refresh_expired` when the refresh token itself has expired, and
+`refresh_unknown` when it is unknown. A `proof_invalid` refusal of a held grant whose
+`reason` is `expired` or `revoked` also carries `expires_at` and `lifetime_seconds` from
+the grant, and a revoked refusal carries the `revoked_before` watermark.
 | Courier challenge | 1 hour | `receive_npub_proof` finds no reply; `request_npub_proof` starts a fresh exchange |
 
 So the access token is a short-lived, renewable handle on one persistent connection, while

@@ -235,6 +235,25 @@ async def test_refresh_rotates_and_a_replayed_refresh_disconnects_the_holder():
 
 
 @pytest.mark.asyncio
+async def test_revoke_still_forgets_the_holder_and_logs_the_reason(caplog):
+    store = MemoryHolderStore()
+    provider = _provider(store)
+    tokens = await _connect(provider)
+    holder = store.holder_of(tokens.access_token)
+    await store.hold(holder, "npub1x", "envelope", int(time.time()) + 60)
+    loaded = await provider.load_access_token(tokens.access_token)
+    assert loaded is not None
+    with caplog.at_level("INFO", logger="tollbooth.holder_auth"):
+        await provider.revoke_token(loaded)
+    assert await provider.verify_token(tokens.access_token) is None
+    assert await store.holdings(holder) == []
+    assert f"holder={holder[:8]}" in caplog.text
+    assert "reason=revoked" in caplog.text
+    assert tokens.access_token not in caplog.text
+    assert (tokens.refresh_token or "") not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_token_minted_for_another_resource_is_refused_here():
     provider = _provider(MemoryHolderStore())
     provider.set_mcp_path("/mcp")
@@ -337,6 +356,110 @@ async def test_connect_then_act_as_held_npubs_over_http():
 
         # Any other bearer is anonymous: it proves nobody.
         assert (await call("anonymous", "act_as", {"npub": alice}))["error_code"] == ErrorCode.PROOF_REQUIRED
+
+
+async def _http_holder_tokens(http: httpx.AsyncClient, base: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Register, authorize and redeem, as a connector does at connect."""
+    reg = (await http.post("/register", json={
+        "redirect_uris": ["http://localhost/cb"],
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    })).json()
+    verifier, challenge = _pkce()
+    auth = await http.get("/authorize", params={
+        "response_type": "code", "client_id": reg["client_id"],
+        "redirect_uri": "http://localhost/cb", "state": "s",
+        "code_challenge": challenge, "code_challenge_method": "S256",
+        "resource": f"{base}/mcp",
+    })
+    tokens = (await http.post("/token", data={
+        "grant_type": "authorization_code", "client_id": reg["client_id"],
+        "code": httpx.URL(auth.headers["location"]).params["code"],
+        "redirect_uri": "http://localhost/cb", "code_verifier": verifier,
+        "resource": f"{base}/mcp",
+    })).json()
+    return reg, tokens
+
+
+def _holder_http_app(store: MemoryHolderStore, base: str) -> FastMCP:
+    mcp = FastMCP("holder-refresh-test")
+    rt = OperatorRuntime(nsec_env_var="__UNUSED__", holder_auth_url=base)
+    rt._nsec = PrivateKey().bech32()
+    rt.holder_store = AsyncMock(return_value=store)  # type: ignore[method-assign]
+    rt.proof_grant_revocations = AsyncMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(is_revoked=AsyncMock(return_value=False)),
+    )
+    register_standard_tools(mcp, "test", rt, service_name="test")
+    return mcp
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_refresh_keeps_invalid_grant_and_names_the_holder_reset(caplog):
+    from tollbooth.holder_auth import HOLDER_RESET_REFRESH_REPLAYED
+
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    store = MemoryHolderStore()
+    mcp = _holder_http_app(store, base)
+
+    async with run_server_async(mcp, port=port), httpx.AsyncClient(base_url=base) as http:
+        reg, tokens = await _http_holder_tokens(http, base)
+        holder = store.holder_of(tokens["access_token"])
+        await store.hold(holder, "npub1x", "envelope", int(time.time()) + 60)
+        rotated = await http.post("/token", data={
+            "grant_type": "refresh_token", "client_id": reg["client_id"],
+            "refresh_token": tokens["refresh_token"],
+        })
+        assert rotated.status_code == 200
+        with caplog.at_level("INFO", logger="tollbooth.holder_auth"):
+            replay = await http.post("/token", data={
+                "grant_type": "refresh_token", "client_id": reg["client_id"],
+                "refresh_token": tokens["refresh_token"],
+            })
+        body = replay.json()
+        # FastMCP maps invalid_grant to 401; the error code stays RFC 6749.
+        assert replay.status_code == 401
+        assert body["error"] == "invalid_grant"
+        assert body["error_description"].startswith(HOLDER_RESET_REFRESH_REPLAYED)
+        assert await store.holdings(holder) == []
+        assert f"holder={holder[:8]}" in caplog.text
+        assert f"reason={HOLDER_RESET_REFRESH_REPLAYED}" in caplog.text
+        assert tokens["refresh_token"] not in caplog.text
+        assert tokens["access_token"] not in caplog.text
+        assert rotated.json()["access_token"] not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_or_expired_refresh_names_why_it_was_refused(monkeypatch):
+    from tollbooth.holder_auth import REFRESH_EXPIRED, REFRESH_UNKNOWN, TTL_SECONDS
+
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    store = MemoryHolderStore()
+    mcp = _holder_http_app(store, base)
+
+    async with run_server_async(mcp, port=port), httpx.AsyncClient(base_url=base) as http:
+        reg, tokens = await _http_holder_tokens(http, base)
+        unknown = await http.post("/token", data={
+            "grant_type": "refresh_token", "client_id": reg["client_id"],
+            "refresh_token": "dpyc_hr_unknown",
+        })
+        assert unknown.status_code == 401
+        assert unknown.json()["error"] == "invalid_grant"
+        assert unknown.json()["error_description"].startswith(REFRESH_UNKNOWN)
+
+        clock[0] = clock[0] + TTL_SECONDS["refresh"] + 1
+        expired = await http.post("/token", data={
+            "grant_type": "refresh_token", "client_id": reg["client_id"],
+            "refresh_token": tokens["refresh_token"],
+        })
+        assert expired.status_code == 401
+        assert expired.json()["error"] == "invalid_grant"
+        assert expired.json()["error_description"].startswith(REFRESH_EXPIRED)
 
 
 # ---------------------------------------------------------------------------
