@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.151.0] — 2026-12-29
+
+### Fixed
+
+The low certification-balance reminder is delivered from a throwaway key, so the operator's client actually shows it. Dedup matches the recipient and the marker rather than the author. The patron is told the operator was notified only when a courier can send that reminder.
+
 ## [0.150.0] — 2026-12-29
 
 ### Added
