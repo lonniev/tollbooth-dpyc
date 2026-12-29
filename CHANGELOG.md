@@ -5,6 +5,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.153.0] — 2026-12-29
+
+### Added
+
+- A refused refresh now names why the holder signed out. The token endpoint
+  still answers `invalid_grant`; `error_description` begins with
+  `holder_reset:refresh_replayed`, `refresh_expired`, or `refresh_unknown`.
+  Every holder reset is logged with the reason and a short holder id. A
+  `proof_invalid` refusal of an expired or revoked held grant includes
+  `expires_at`, `lifetime_seconds`, and, when revoked, `revoked_before`.
+
+- `check_team_member` returns a home-signed kind-30080 attestation for a listed checker. Callers sign NIP-98 as the calling Operator. The check is free. `verify_team_capability` caches manage, act and view per (team, member, aud), always checks fund live, and refuses after expiry even when the home is down.
+
+- Teams are the SDK membership primitive: `team_ref` is `team_id@home_operator_npub`, roles map onto manage, act, view and fund, and `expires_in` on invite uses grant durations. The previous group tool names and `group_id` stay as aliases. `forget_credentials` asks the owner to `transfer_team` when another member remains, and dissolves only when the owner is the sole member.
+
 ## [0.152.0] — 2026-12-29
 
 ### Fixed

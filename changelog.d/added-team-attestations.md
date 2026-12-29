@@ -1,1 +1,0 @@
-- `check_team_member` returns a home-signed kind-30080 attestation for a listed checker. Callers sign NIP-98 as the calling Operator. The check is free. `verify_team_capability` caches manage, act and view per (team, member, aud), always checks fund live, and refuses after expiry even when the home is down.
