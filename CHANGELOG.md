@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.152.0] — 2026-12-29
+
+### Fixed
+
+- The low certification-balance notice, and an operator plea, finish before the response returns. Horizon freezes the process between requests, so a daemon thread never delivered them. The patron is told the operator was notified only when the notice landed or a recent one was already queued.
+
 ## [0.151.0] — 2026-12-29
 
 ### Fixed

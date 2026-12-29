@@ -1,1 +1,0 @@
-- The low certification-balance notice, and an operator plea, finish before the response returns. Horizon freezes the process between requests, so a daemon thread never delivered them. The patron is told the operator was notified only when the notice landed or a recent one was already queued.
