@@ -47,7 +47,6 @@ import logging
 import os
 import re
 import signal
-import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -801,10 +800,11 @@ class OperatorRuntime:
         ``dpyc-plea-<cause>`` marker on the NIP-04 leg), so every instance of a
         serverless operator agrees without a database.
 
-        Fire-and-forget: relay I/O runs on a daemon thread, nothing is raised,
-        and the caller (a patron's call, a scheduler tick) is never delayed.
-        ``cause`` becomes a public tag, so it must be a short lowercase slug; the
-        message is encrypted.
+        The relay work finishes before this returns, within
+        ``SELF_NOTICE_TIMEOUT_S``. Horizon freezes the process as soon as the
+        response returns, so a daemon thread would not complete. A failure or
+        timeout is logged and never raised. ``cause`` becomes a public tag, so
+        it must be a short lowercase slug; the message is encrypted.
         """
         if not isinstance(cause, str) or not _PLEA_CAUSE.fullmatch(cause):
             logger.warning("plead: refused cause %r (want a short lowercase slug)", cause)
@@ -816,18 +816,13 @@ class OperatorRuntime:
         exchange, self_npub = sent
         tag = f"{_PLEA_TAG_PREFIX}{cause}"
         self._open_pleas.add(cause)
-
-        def _run() -> None:
-            try:
-                if exchange.has_recent_tagged_dm(self_npub, tag, within_seconds=PLEA_REPEAT_S):
-                    return  # this plea is still fresh on the relays
-                exchange.send_dm_from_ephemeral(
-                    self_npub, text, extra_tags=[["t", tag]], expires_in=PLEA_LASTS_S,
-                )
-            except Exception:  # a plea never breaks its caller
-                logger.debug("plea %s not sent (best-effort)", cause, exc_info=True)
-
-        threading.Thread(target=_run, daemon=True).start()
+        await _deliver_self_notice(
+            exchange, self_npub, text,
+            what=f"plea {cause}",
+            tag=tag,
+            within_seconds=PLEA_REPEAT_S,
+            expires_in=PLEA_LASTS_S,
+        )
 
     async def plea_resolved(self, cause: str, message: str) -> None:
         """Tell the human a pleaded ``cause`` has cleared, once.
@@ -845,13 +840,11 @@ class OperatorRuntime:
         exchange, self_npub = sent
         text = str(message)[:_PLEA_MESSAGE_MAX]
 
-        def _run() -> None:
-            try:
-                exchange.send_dm_from_ephemeral(self_npub, text, expires_in=PLEA_LASTS_S)
-            except Exception:  # a "resolved" note is a courtesy
-                logger.debug("plea-resolved %s not sent (best-effort)", cause, exc_info=True)
-
-        threading.Thread(target=_run, daemon=True).start()
+        await _deliver_self_notice(
+            exchange, self_npub, text,
+            what=f"plea-resolved {cause}",
+            expires_in=PLEA_LASTS_S,
+        )
 
     async def _self_dm_sender(self) -> tuple[Any, str] | None:
         """The relay exchange and this operator's own npub, or None when either is missing."""
@@ -4713,6 +4706,64 @@ _PLEA_TAG_PREFIX = "dpyc-plea-"
 _PLEA_CAUSE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _PLEA_MESSAGE_MAX = 2000
 
+#: A self-notice must finish before the response returns. Horizon freezes the
+#: process between requests, so work left on a daemon thread does not land.
+SELF_NOTICE_TIMEOUT_S = 5.0
+#: One kind-0 read inside that budget. A miss falls back to the short npub.
+_NIP05_LOOKUP_TIMEOUT_S = 1.0
+
+
+async def _deliver_self_notice(
+    exchange: Any,
+    self_npub: str,
+    text: str,
+    *,
+    what: str,
+    tag: str | None = None,
+    within_seconds: int = 600,
+    expires_in: int | None = None,
+    timeout_s: float = SELF_NOTICE_TIMEOUT_S,
+) -> bool:
+    """Send one operator self-notice and wait for it, bounded by ``timeout_s``.
+
+    Returns True when the DM landed, or when ``tag`` is already queued on the
+    relays. Returns False on failure or timeout. Never raises: the caller's
+    own response must still go out.
+    """
+    if timeout_s <= 0:
+        logger.warning("%s not sent: no time left in the notice budget", what)
+        return False
+
+    def _run() -> str:
+        if tag and exchange.has_recent_tagged_dm(
+            self_npub, tag, within_seconds=within_seconds,
+        ):
+            return "deduped"
+        kwargs: dict[str, Any] = {}
+        if tag:
+            kwargs["extra_tags"] = [["t", tag]]
+        if expires_in is not None:
+            kwargs["expires_in"] = expires_in
+        delivered = exchange.send_dm_from_ephemeral(self_npub, text, **kwargs)
+        return "sent" if delivered is not False else "failed"
+
+    try:
+        outcome = await asyncio.wait_for(asyncio.to_thread(_run), timeout=timeout_s)
+    except TimeoutError:
+        logger.warning("%s not sent: timed out after %.1fs", what, timeout_s)
+        return False
+    except Exception:
+        logger.warning("%s not sent", what, exc_info=True)
+        return False
+    if outcome == "deduped":
+        logger.info("%s already queued; not sent again", what)
+        return True
+    if outcome == "sent":
+        logger.info("%s sent", what)
+        return True
+    logger.warning("%s not sent: relays did not accept it", what)
+    return False
+
 
 # Public marker tag stamped on low-cert-balance self-notice DMs so the
 # relay-as-cache dedup query can match them without decryption.
@@ -4748,6 +4799,18 @@ def _known_nip05(npub: str) -> str:
         return ""
 
 
+async def _known_nip05_bounded(npub: str, timeout_s: float) -> str:
+    """``_known_nip05``, or empty when the lookup exceeds ``timeout_s``."""
+    if not npub or timeout_s <= 0:
+        return ""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_known_nip05, npub), timeout=timeout_s,
+        )
+    except Exception:  # noqa: BLE001 — timeout or a bad profile: omit the alias
+        return ""
+
+
 def _low_cert_notice(
     *,
     patron_npub: str,
@@ -4773,7 +4836,7 @@ def _low_cert_notice(
     )
 
 
-def _dun_self_low_cert_balance(
+async def _dun_self_low_cert_balance(
     courier: Any,
     self_npub: str,
     authority_name: str,
@@ -4783,7 +4846,7 @@ def _dun_self_low_cert_balance(
     amount_sats: int = 0,
     authority_npub: str = "",
     authority_nip05: str = "",
-) -> None:
+) -> bool:
     """Best-effort, relay-deduped notice that our cert balance is dry.
 
     Fired when this actor's ``purchase_credits`` is refused because *our own*
@@ -4800,45 +4863,56 @@ def _dun_self_low_cert_balance(
     Relay-as-cache dedup: the marker DM self-expires (~10 min, NIP-40), so we
     query the relays first and skip if one is still queued — at most one
     reminder per window. The query matches recipient and marker, not author,
-    because each ephemeral sender is a different key. All relay I/O runs on a
-    daemon thread so the patron's purchase response is never delayed; failures
-    are swallowed (courtesy DM).
+    because each ephemeral sender is a different key. The dedup check, the
+    NIP-05 lookups, and the send finish before this returns, within
+    ``SELF_NOTICE_TIMEOUT_S``. A lookup that runs out of time leaves the alias
+    out. A failure or timeout returns False and does not raise.
+
+    Returns True when the notice landed or a recent one is already queued.
     """
     if courier is None:
-        return
+        return False
     exchange = getattr(courier, "_exchange", None)
     if exchange is None or not self_npub:
-        return
+        return False
 
-    def _run() -> None:
-        try:
-            if exchange.has_recent_tagged_dm(
-                self_npub, _AUTHORITY_DUNNING_TAG, within_seconds=600,
-            ):
-                return  # an equivalent reminder is still queued on the relay
-            message = _low_cert_notice(
-                patron_npub=patron_npub,
-                amount_sats=amount_sats,
-                operator_label=operator_label,
-                authority_name=authority_name,
-                patron_nip05=_known_nip05(patron_npub),
-                operator_nip05=_known_nip05(self_npub),
-                authority_nip05=(
-                    authority_nip05 if _alias_ok(authority_nip05) else _known_nip05(authority_npub)
-                ),
-            )
-            exchange.send_dm_from_ephemeral(
-                self_npub,
-                message,
-                extra_tags=[["t", _AUTHORITY_DUNNING_TAG]],
-            )
-        except Exception:
-            logger.debug(
-                "self low-cert-balance DM failed (courtesy, non-blocking)",
-                exc_info=True,
-            )
+    deadline = time.monotonic() + SELF_NOTICE_TIMEOUT_S
 
-    threading.Thread(target=_run, daemon=True).start()
+    def _left() -> float:
+        return deadline - time.monotonic()
+
+    try:
+        patron_nip05 = await _known_nip05_bounded(
+            patron_npub, min(_NIP05_LOOKUP_TIMEOUT_S, max(_left(), 0.0)),
+        )
+        operator_nip05 = await _known_nip05_bounded(
+            self_npub, min(_NIP05_LOOKUP_TIMEOUT_S, max(_left(), 0.0)),
+        )
+        if _alias_ok(authority_nip05):
+            resolved_authority = authority_nip05
+        else:
+            resolved_authority = await _known_nip05_bounded(
+                authority_npub, min(_NIP05_LOOKUP_TIMEOUT_S, max(_left(), 0.0)),
+            )
+        message = _low_cert_notice(
+            patron_npub=patron_npub,
+            amount_sats=amount_sats,
+            operator_label=operator_label,
+            authority_name=authority_name,
+            patron_nip05=patron_nip05,
+            operator_nip05=operator_nip05,
+            authority_nip05=resolved_authority,
+        )
+        return await _deliver_self_notice(
+            exchange, self_npub, message,
+            what="low-cert-balance notice",
+            tag=_AUTHORITY_DUNNING_TAG,
+            within_seconds=600,
+            timeout_s=max(_left(), 0.0),
+        )
+    except Exception:
+        logger.warning("low-cert-balance notice not sent", exc_info=True)
+        return False
 
 
 def _same_npub(a: str, b: str) -> bool:

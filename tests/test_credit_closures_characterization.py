@@ -115,7 +115,8 @@ async def test_an_authority_out_of_certification_credit_is_a_be_patient_situatio
     err = AuthorityCertifyError("Insufficient balance: 0 sats")
     rt._certifier = AsyncMock(return_value=(_certifier(error=err), {"npub": "npub1auth", "name": "Prime"}))
 
-    with patch("tollbooth.tools.credits._dun_self_low_cert_balance") as dun:
+    with patch("tollbooth.tools.credits._dun_self_low_cert_balance", new_callable=AsyncMock) as dun:
+        dun.return_value = True
         r = await _tools(rt)["purchase_credits"](PATRON, 1000)
 
     assert r["success"] is False
@@ -141,7 +142,27 @@ async def test_no_courier_does_not_claim_the_operator_was_notified():
 
     assert r["error_code"] == ErrorCode.AUTHORITY_INSUFFICIENT_BALANCE
     assert "notified" not in r["error"]
+    assert "The operator needs to refill it." in r["error"]
     assert "exhausted" in r["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_notice_does_not_claim_the_operator_was_notified():
+    store = FakeBTCPayStore()
+    rt, _ = _runtime(store)
+    err = AuthorityCertifyError("Insufficient balance: 0 sats")
+    rt._certifier = AsyncMock(return_value=(_certifier(error=err), {"npub": "npub1auth", "name": "Prime"}))
+
+    with patch("tollbooth.tools.credits._dun_self_low_cert_balance", new_callable=AsyncMock) as dun:
+        dun.return_value = False
+        r = await _tools(rt)["purchase_credits"](PATRON, 1000)
+
+    assert "notified" not in r["error"]
+    assert "The operator needs to refill it." in r["error"]
+
+
+@pytest.mark.asyncio
+async def test_other_certification_failures_are_reported_and_create_no_invoice():
     store = FakeBTCPayStore()
     rt, _ = _runtime(store)
     rt._certifier = AsyncMock(side_effect=RuntimeError("Oracle could not resolve"))

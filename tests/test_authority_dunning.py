@@ -149,6 +149,7 @@ class _FakeExchange:
 
     def send_dm_from_ephemeral(self, npub, message, *, extra_tags=None, expires_in=600):
         self.sent_as.append((npub, message, extra_tags))
+        return True
 
 
 class _FakeCourier:
@@ -157,28 +158,19 @@ class _FakeCourier:
 
 
 @pytest.fixture
-def inline_threads(monkeypatch):
-    """Run the dunning daemon thread synchronously so assertions are stable."""
-
-    class _InlineThread:
-        def __init__(self, target=None, daemon=None):
-            self._target = target
-
-        def start(self):
-            if self._target:
-                self._target()
-
-    monkeypatch.setattr(rt_mod.threading, "Thread", _InlineThread)
+def no_aliases(monkeypatch):
     monkeypatch.setattr(rt_mod, "_known_nip05", lambda npub: "")
 
 
-def test_dun_sends_from_an_ephemeral_key_to_the_operator(inline_threads):
+@pytest.mark.asyncio
+async def test_dun_sends_from_an_ephemeral_key_to_the_operator(no_aliases):
     ex = _FakeExchange(has_recent=False)
     patron = "npub1patronxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    rt_mod._dun_self_low_cert_balance(
+    notified = await rt_mod._dun_self_low_cert_balance(
         _FakeCourier(ex), "npub1self", "NorthAmerica", "optionality",
         patron_npub=patron, amount_sats=1500, authority_npub="npub1auth",
     )
+    assert notified is True
 
     assert ex.sent == []
     assert len(ex.sent_as) == 1
@@ -220,40 +212,83 @@ def test_notice_includes_aliases_only_when_known():
     assert "Good Earth" in bare
 
 
-def test_dun_skips_send_when_reminder_already_queued(inline_threads):
+@pytest.mark.asyncio
+async def test_dun_skips_send_when_reminder_already_queued(no_aliases):
     ex = _FakeExchange(has_recent=True)
-    rt_mod._dun_self_low_cert_balance(
+    notified = await rt_mod._dun_self_low_cert_balance(
         _FakeCourier(ex), "npub1self", "NorthAmerica", "optionality",
     )
+    assert notified is True
     assert ex.sent_as == []
 
 
-def test_dun_noop_without_courier(inline_threads):
-    rt_mod._dun_self_low_cert_balance(None, "npub1self", "NA", "optionality")
-    rt_mod._dun_self_low_cert_balance(
+@pytest.mark.asyncio
+async def test_dun_noop_without_courier(no_aliases):
+    assert await rt_mod._dun_self_low_cert_balance(None, "npub1self", "NA", "optionality") is False
+    assert await rt_mod._dun_self_low_cert_balance(
         _FakeCourier(_FakeExchange(False)), "", "NA", "x",
-    )
+    ) is False
 
 
-def test_dun_returns_before_the_relay_work_finishes(monkeypatch):
-    """The patron response must not wait on the reminder."""
-    started = []
+@pytest.mark.asyncio
+async def test_dun_finishes_the_send_before_it_returns(no_aliases):
+    """Horizon freezes the process when the response returns, so the send
+    has to complete on this call."""
+    finished = []
 
-    class _Slow:
-        def __init__(self, target=None, daemon=None):
-            self._target = target
-            started.append(daemon)
+    class _Slow(_FakeExchange):
+        def send_dm_from_ephemeral(self, npub, message, *, extra_tags=None, expires_in=600):
+            time.sleep(0.05)
+            finished.append(True)
+            return super().send_dm_from_ephemeral(
+                npub, message, extra_tags=extra_tags, expires_in=expires_in,
+            )
 
-        def start(self):
-            # Do not run the target: a blocking send would hang this test
-            # if the helper waited for the thread.
-            time.sleep(0)
-
-    monkeypatch.setattr(rt_mod.threading, "Thread", _Slow)
-    ex = _FakeExchange(has_recent=False)
-    rt_mod._dun_self_low_cert_balance(
+    ex = _Slow(has_recent=False)
+    notified = await rt_mod._dun_self_low_cert_balance(
         _FakeCourier(ex), "npub1self", "NA", "op",
         patron_npub="npub1p", amount_sats=1,
     )
-    assert started == [True]
-    assert ex.sent_as == []
+    assert notified is True
+    assert finished == [True]
+    assert len(ex.sent_as) == 1
+
+
+@pytest.mark.asyncio
+async def test_dun_gives_up_within_the_notice_budget(no_aliases, monkeypatch):
+    monkeypatch.setattr(rt_mod, "SELF_NOTICE_TIMEOUT_S", 0.2)
+
+    class _Hung(_FakeExchange):
+        def send_dm_from_ephemeral(self, npub, message, *, extra_tags=None, expires_in=600):
+            time.sleep(2)
+            return True
+
+    started = time.monotonic()
+    notified = await rt_mod._dun_self_low_cert_balance(
+        _FakeCourier(_Hung(has_recent=False)), "npub1self", "NA", "op",
+        patron_npub="npub1p", amount_sats=1,
+    )
+    elapsed = time.monotonic() - started
+    assert notified is False
+    assert elapsed < 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_slow_nip05_lookup_falls_back_to_the_short_npub(monkeypatch):
+    monkeypatch.setattr(rt_mod, "_NIP05_LOOKUP_TIMEOUT_S", 0.05)
+
+    def slow(npub):
+        time.sleep(1)
+        return "late@example.com"
+
+    monkeypatch.setattr(rt_mod, "_known_nip05", slow)
+    ex = _FakeExchange(has_recent=False)
+    patron = "npub1patronxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    notified = await rt_mod._dun_self_low_cert_balance(
+        _FakeCourier(ex), "npub1self", "NorthAmerica", "optionality",
+        patron_npub=patron, amount_sats=9, authority_npub="npub1auth",
+    )
+    assert notified is True
+    message = ex.sent_as[0][1]
+    assert "late@example.com" not in message
+    assert patron[:16] in message
