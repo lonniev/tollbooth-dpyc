@@ -268,6 +268,27 @@ and `forget_credentials` only when the whole row should go.
 | `revoke_holder_grants` | Free | Drop selected holder grants, or every holder grant; a holder signing out needs no step-up, any other revoke from a holder session needs a Secure Courier confirmation |
 | `revoke_peer_grants` | Free | Drop selected peer grants, or every peer grant; `revoke_peer_grant` remains the one-peer path |
 
+### Groups (opt-in)
+
+Set `group_policy` on `OperatorRuntime` to register role-scoped groups. A
+group is owned by one npub. Members join by signed Secure Courier consent
+and hold one of the operator's role names. List tools take `limit` and
+`offset`. `require_group_role` gates a group's records; responses can carry
+`your_roles`. Paying for a member stays on the peer-grant tools above.
+
+| Tool | Cost | Purpose |
+|------|------|---------|
+| `create_group` | Free | Create a group the caller owns |
+| `list_groups` | Free | One page of groups the caller belongs to, with `your_roles` |
+| `get_group` | Free | One group the caller belongs to |
+| `invite_group_member` | Free | Invite an npub in a named role; they accept by DM |
+| `accept_group_invite` | Free | Collect the invitee's signed reply and record membership |
+| `decline_group_invite` | Free | Decline an open invite |
+| `leave_group` | Free | Leave a group; the owner dissolves instead |
+| `remove_group_member` | Free | Remove another member; a holder session steps up first |
+| `list_group_members` | Free | One page of members, with the caller's `your_roles` |
+| `dissolve_group` | Free | Dissolve a group the caller owns; a holder session steps up first |
+
 ### Nostr Profile
 
 | Tool | Cost | Purpose |

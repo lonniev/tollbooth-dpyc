@@ -47,8 +47,18 @@ PEER_GRANT_LABEL = "dpyc.peer_grant"
 PEER_GRANT_SCOPE = "read+fund"
 # Who started a peer grant; the other party approved it by signed reply.
 PEER_GRANT_ORIGINS = ("peer", "patron")
+# A group membership: one npub holds one operator-defined role in a group
+# owned by another npub. Distinct tags so it cannot pass as a peer grant.
+GROUP_MEMBERSHIP_TAG = "dpyc-group-membership"
+GROUP_MEMBERSHIP_LABEL = "dpyc.group_membership"
+# Who consented: the owner creating the group, or the invitee accepting.
+GROUP_MEMBERSHIP_ORIGINS = ("owner", "invite")
+# Membership lasts until leave/remove/dissolve. The envelope still carries
+# NIP-40 expiration, set far enough out that revocation is the live control.
+DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS = 10 * 365 * 24 * 3600
 _PROOF_APPROVAL = ("patron_sig", "patron_event_id")
 _PEER_APPROVAL = ("origin", "approver", "approver_sig", "approver_event_id")
+_GROUP_APPROVAL = ("origin", "approver", "approver_sig", "approver_event_id")
 
 # Default credential TTL: 30 days
 DEFAULT_CREDENTIAL_TTL_SECONDS = 30 * 24 * 3600
@@ -534,6 +544,130 @@ def verify_peer_grant(
     if claims["approver"] != approver:
         raise IdentityCredentialError("wrong_approver")
     return {**claims, "peer_npub": expected_peer_npub, "scope": PEER_GRANT_SCOPE}
+
+
+def sign_group_membership(
+    member_npub: str,
+    owner_npub: str,
+    operator_nsec: str,
+    *,
+    group_id: str,
+    role: str,
+    origin: str,
+    challenge_hash: str,
+    approver_sig: str,
+    approver_event_id: str,
+    ttl_seconds: int = DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS,
+) -> str:
+    """Sign a kind-30080 Operator group-membership envelope.
+
+    *origin* is ``"owner"`` when the owner creates the group (their npub
+    proof on the call is the consent) or ``"invite"`` when the invitee
+    accepts by signed reply. The ``p`` tag is the member. Extra tags:
+    ``group``, ``role``, ``owner`` (hex), ``origin``, ``approver``.
+    """
+    if origin not in GROUP_MEMBERSHIP_ORIGINS:
+        raise IdentityCredentialError(f"origin must be one of {GROUP_MEMBERSHIP_ORIGINS}.")
+    if not group_id or not isinstance(group_id, str):
+        raise IdentityCredentialError("group_id is required.")
+    if not role or not isinstance(role, str):
+        raise IdentityCredentialError("role is required.")
+    try:
+        member_hex = npub_to_hex(member_npub, strict=False)
+        owner_hex = npub_to_hex(owner_npub, strict=False)
+    except Exception as e:
+        raise IdentityCredentialError(f"Invalid npub: {e}") from e
+    if origin == "owner" and member_hex != owner_hex:
+        raise IdentityCredentialError("The owner membership names the owner as the member.")
+    if origin == "invite" and member_hex == owner_hex:
+        raise IdentityCredentialError("The owner is already a member; they are not invited.")
+    approver_hex = owner_hex if origin == "owner" else member_hex
+    return _sign_grant(
+        member_npub, operator_nsec,
+        tag=GROUP_MEMBERSHIP_TAG, label=GROUP_MEMBERSHIP_LABEL,
+        challenge_hash=challenge_hash, ttl_seconds=ttl_seconds,
+        approval_tags=[
+            ["origin", origin],
+            ["approver", approver_hex],
+            ["approver_sig", approver_sig],
+            ["approver_event_id", approver_event_id],
+        ],
+        extra_tags=[
+            ["group", group_id],
+            ["role", role],
+            ["owner", owner_hex],
+        ],
+        extra_content={
+            "owner_npub": owner_npub,
+            "group_id": group_id,
+            "role": role,
+            "origin": origin,
+        },
+    )
+
+
+def verify_group_membership(
+    event_json: str,
+    *,
+    expected_member_npub: str,
+    expected_group_id: str,
+    expected_owner_npub: str | None = None,
+    expected_role: str | None = None,
+    expected_operator_hex: str | None = None,
+) -> dict[str, Any]:
+    """Verify a kind-30080 group-membership envelope for *expected_member_npub*.
+
+    Every check of :func:`verify_proof_grant`, plus: the ``t`` tag is
+    :data:`GROUP_MEMBERSHIP_TAG` (``not_group_membership`` otherwise), the
+    ``group`` tag matches, optional owner and role match, and the approver
+    is the owner (origin ``owner``) or the member (origin ``invite``).
+    """
+    claims, tags = _verify_grant(
+        event_json, tag=GROUP_MEMBERSHIP_TAG, wrong_tag_reason="not_group_membership",
+        expected_patron_npub=expected_member_npub, challenge_hash=None,
+        expected_operator_hex=expected_operator_hex, approval=_GROUP_APPROVAL,
+    )
+    if _get_tag_value(tags, "group") != expected_group_id:
+        raise IdentityCredentialError("wrong_group")
+    role = _get_tag_value(tags, "role") or ""
+    if not role:
+        raise IdentityCredentialError("malformed")
+    if expected_role is not None and role != expected_role:
+        raise IdentityCredentialError("wrong_role")
+    owner_hex = _get_tag_value(tags, "owner") or ""
+    if not owner_hex:
+        raise IdentityCredentialError("malformed")
+    try:
+        owner_npub = _hex_to_npub(owner_hex)
+    except Exception as e:
+        raise IdentityCredentialError("malformed") from e
+    if expected_owner_npub is not None:
+        try:
+            expected_owner_hex = npub_to_hex(expected_owner_npub, strict=False)
+        except Exception as e:
+            raise IdentityCredentialError("wrong_owner") from e
+        if owner_hex != expected_owner_hex:
+            raise IdentityCredentialError("wrong_owner")
+        owner_npub = expected_owner_npub
+    origin = claims["origin"]
+    if origin not in GROUP_MEMBERSHIP_ORIGINS:
+        raise IdentityCredentialError("malformed")
+    try:
+        member_hex = npub_to_hex(expected_member_npub, strict=False)
+    except Exception as e:
+        raise IdentityCredentialError("wrong_npub") from e
+    approver = owner_hex if origin == "owner" else member_hex
+    if claims["approver"] != approver:
+        raise IdentityCredentialError("wrong_approver")
+    if origin == "owner" and member_hex != owner_hex:
+        raise IdentityCredentialError("wrong_owner")
+    return {
+        **claims,
+        "member_npub": expected_member_npub,
+        "owner_npub": owner_npub,
+        "group_id": expected_group_id,
+        "role": role,
+    }
 
 
 def _verify_grant(
