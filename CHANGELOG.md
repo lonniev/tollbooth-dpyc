@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.150.0] — 2026-12-29
+
+### Added
+
+- Operators can create a group and its owner membership through `create_owned_group`, including a caller-chosen `group_id`. `GroupStore.list_invites_for` and the free `list_my_group_invites` tool page the invites waiting for one npub.
+
 ## [0.149.0] — 2026-12-29
 
 ### Added

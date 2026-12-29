@@ -1,1 +1,0 @@
-- Operators can create a group and its owner membership through `create_owned_group`, including a caller-chosen `group_id`. `GroupStore.list_invites_for` and the free `list_my_group_invites` tool page the invites waiting for one npub.
