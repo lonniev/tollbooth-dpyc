@@ -1,1 +1,0 @@
-The low certification-balance reminder is delivered from a throwaway key, so the operator's client actually shows it. Dedup matches the recipient and the marker rather than the author. The patron is told the operator was notified only when a courier can send that reminder.
