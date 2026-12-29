@@ -786,6 +786,7 @@ class NostrCredentialExchange:
         *,
         target_relay: str | None = None,
         rumor_tags: list[list[str]] | None = None,
+        extra_tags: list[list[str]] | None = None,
         expires_in: int = OTHER_DM_EXPIRES_IN,
         outer_tags: list[list[str]] | None = None,
     ) -> bool:
@@ -793,7 +794,9 @@ class NostrCredentialExchange:
 
         Same dual-protocol logic as ``send_dm()`` but signs and encrypts
         with the provided ``sender_key``.  Used for ephemeral agent DMs
-        when the operator is self-onboarding (recipient == operator npub).
+        when the operator is self-onboarding (recipient == operator npub),
+        and for any other notice the operator must receive from a key that
+        is not its own — clients do not surface a DM from yourself.
 
         Args:
             sender_key: The PrivateKey to use for signing/encrypting.
@@ -801,6 +804,7 @@ class NostrCredentialExchange:
             message_text: Plaintext message to encrypt and send.
             target_relay: If set, publish only to this single relay
                 (used by the rendezvous-pinned open_channel path).
+            extra_tags: Same as ``send_dm``: public tags on the kind-4 leg.
             outer_tags: Same as ``send_dm``: public tags on the kind-1059 wrap.
 
         Returns whether the gift wrap landed.
@@ -821,8 +825,28 @@ class NostrCredentialExchange:
         return self._send_dual(
             sender_key.hex(), sender_key.public_key.hex(), recipient_npub,
             recipient_hex, message_text, target_relay=target_relay,
-            rumor_tags=rumor_tags, expires_in=expires_in,
+            rumor_tags=rumor_tags, extra_tags=extra_tags, expires_in=expires_in,
             outer_tags=outer_tags,
+        )
+
+    def send_dm_from_ephemeral(
+        self,
+        recipient_npub: str,
+        message_text: str,
+        *,
+        extra_tags: list[list[str]] | None = None,
+        expires_in: int = OTHER_DM_EXPIRES_IN,
+    ) -> bool:
+        """Send a DM from a fresh throwaway key, the way a self login request does.
+
+        ``open_channel`` already delivers a request to the operator's own npub
+        from an ephemeral agent key, because a DM the operator signs to itself
+        is not shown. This reuses ``_send_dm_as`` for the same reason: the
+        recipient is ``recipient_npub``, the author is not the operator key.
+        """
+        return self._send_dm_as(
+            PrivateKey(), recipient_npub, message_text,
+            extra_tags=extra_tags, expires_in=expires_in,
         )
 
     # A relay that drops one gift wrap usually takes the next: a rebuilt wrap
@@ -1062,8 +1086,8 @@ class NostrCredentialExchange:
         within_seconds: int = 600,
         relays: list[str] | None = None,
     ) -> bool:
-        """Return True if a recent kind-4 DM we sent to ``recipient_npub`` and
-        bearing the public marker ``["t", tag_value]`` is still on the relays.
+        """Return True if a recent kind-4 DM to ``recipient_npub`` bearing the
+        public marker ``["t", tag_value]`` is still on the relays.
 
         This is the read side of relay-as-cache dedup: marker DMs self-expire
         via NIP-40 (~10 min), so a True result means an equivalent message is
@@ -1071,10 +1095,10 @@ class NostrCredentialExchange:
         the relays dropped the event early (or never stored kind 4), this
         returns False and the caller is free to (re)send.
 
-        Queries only the NIP-04 (kind 4) leg: it is signed by the operator's
-        identity key and is therefore matchable by ``authors`` + the public
-        ``#t`` tag without any decryption. The gift-wrap leg is ephemeral and
-        cannot be queried this way.
+        The match is recipient + marker tag, not author. A notice to the
+        operator's own npub is signed by a fresh ephemeral key each time, so
+        an author filter would miss the reminder that is still queued. The
+        gift-wrap leg is also ephemeral and is not the leg this query reads.
 
         Args:
             recipient_npub: Recipient npub (bech32).
@@ -1091,7 +1115,6 @@ class NostrCredentialExchange:
 
         filt: dict[str, Any] = {
             "kinds": [_KIND_ENCRYPTED_DM],
-            "authors": [self._pubkey_hex],
             "#p": [recipient_hex],
             "#t": [tag_value],
             "since": int(time.time()) - within_seconds,

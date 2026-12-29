@@ -476,7 +476,8 @@ async def _dm_owner(runtime: OperatorRuntime, text: str) -> None:
     """Best-effort DM to the Authority's owner. Never raises."""
     try:
         exchange = await _nostr_exchange()
-        await asyncio.to_thread(exchange.send_dm, runtime.operator_npub(), text)
+        send = getattr(exchange, "send_dm_from_ephemeral", None) or exchange.send_dm
+        await asyncio.to_thread(send, runtime.operator_npub(), text)
     except Exception as exc:  # noqa: BLE001
         logger.info("Owner DM skipped: %s", exc)
 

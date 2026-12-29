@@ -82,6 +82,10 @@ class _FakeExchange:
         self.sent.append({"npub": npub, "text": text, **kw})
         return True
 
+    def send_dm_from_ephemeral(self, npub, text, **kw):
+        self.sent.append({"npub": npub, "text": text, "ephemeral": True, **kw})
+        return True
+
 
 class _Inline:
     """A Thread that runs its target at once, so a test sees what it sent."""
@@ -114,7 +118,8 @@ async def test_a_plea_goes_to_the_operators_own_npub_tagged_and_kept_a_week():
     rt = _runtime(ex)
     await rt.plead("x-credits", "Top up X.")
     assert ex.asked == [(SELF, "dpyc-plea-x-credits", PLEA_REPEAT_S)]
-    assert ex.sent == [{"npub": SELF, "text": "Top up X.", "extra_tags": [["t", "dpyc-plea-x-credits"]],
+    assert ex.sent == [{"npub": SELF, "text": "Top up X.", "ephemeral": True,
+                        "extra_tags": [["t", "dpyc-plea-x-credits"]],
                         "expires_in": PLEA_LASTS_S}]
     assert rt._open_pleas == {"x-credits"}
 
