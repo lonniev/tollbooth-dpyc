@@ -105,44 +105,70 @@ async def _load_group(rt: Any, group_id: str) -> tuple[dict[str, Any] | None, di
     return group, None
 
 
-async def create_group_tool(rt: Any, npub: str, name: str, kind: str = "") -> dict[str, Any]:
-    owner, err = await _prove(rt, npub)
+async def create_owned_group(
+    rt: Any, owner_npub: str, name: str, kind: str = "", *, group_id: str = "",
+) -> dict[str, Any]:
+    """Create a group and record *owner_npub* as its owner.
+
+    Operators that already proved the owner call this. The MCP tool
+    ``create_group`` proves the caller, then calls here. Signing stays
+    inside the SDK. Pass ``group_id`` when the operator's own record id
+    is the group id. An existing group with that id is returned as-is
+    when the same npub owns it.
+    """
+    err = rt.npub_validation_error(owner_npub, param="npub")
     if err is not None:
-        return err
-    try:
-        cleaned = clip_name(name)
-        kind_clean = clip_kind(kind)
-    except ValueError as exc:
-        return _refuse(str(exc))
+        raise ValueError(str(err.get("error") or "npub is required"))
+    owner = rt.resolve_npub(owner_npub)
+    cleaned = clip_name(name)
+    kind_clean = clip_kind(kind)
     policy = _policy(rt)
     from tollbooth.identity_credential import (
         DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS,
         sign_group_membership,
     )
     from tollbooth.vaults.group_store import new_group_id
-    group_id = new_group_id()
-    # The owner's npub proof on this call is the consent. The envelope still
-    # names an approver signature so it verifies like every other membership.
+    store = await rt.group_store()
+    if group_id:
+        group_id = require_group_id(group_id)
+        existing = await store.get(group_id)
+        if existing is not None:
+            if existing["owner_npub"] != owner:
+                raise ValueError(f"Group {group_id!r} already belongs to another owner.")
+            return existing
+    else:
+        group_id = new_group_id()
+    # The owner's npub proof is the consent. The envelope still names an
+    # approver signature so it verifies like every other membership.
     challenge = hashlib.sha256(f"group-owner:{group_id}:{owner}".encode()).hexdigest()
+    grant_json = sign_group_membership(
+        owner, owner, rt._get_nsec(),
+        group_id=group_id, role=policy.owner_role, origin="owner",
+        challenge_hash=challenge,
+        approver_sig=challenge,
+        approver_event_id=f"owner-proof:{group_id}",
+        ttl_seconds=DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS,
+    )
+    envelope = json.dumps({"grant": json.loads(grant_json)}, separators=(",", ":"))
+    expires_at = int(time.time()) + DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS
+    return await store.create(
+        owner, name=cleaned, kind=kind_clean, envelope=envelope,
+        expires_at=expires_at, role=policy.owner_role, group_id=group_id,
+    )
+
+
+async def create_group_tool(rt: Any, npub: str, name: str, kind: str = "") -> dict[str, Any]:
+    owner, err = await _prove(rt, npub)
+    if err is not None:
+        return err
     try:
-        grant_json = sign_group_membership(
-            owner, owner, rt._get_nsec(),
-            group_id=group_id, role=policy.owner_role, origin="owner",
-            challenge_hash=challenge,
-            approver_sig=challenge,
-            approver_event_id=f"owner-proof:{group_id}",
-            ttl_seconds=DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS,
-        )
-        envelope = json.dumps({"grant": json.loads(grant_json)}, separators=(",", ":"))
-        expires_at = int(time.time()) + DEFAULT_GROUP_MEMBERSHIP_TTL_SECONDS
-        created = await (await rt.group_store()).create(
-            owner, name=cleaned, kind=kind_clean, envelope=envelope,
-            expires_at=expires_at, role=policy.owner_role, group_id=group_id,
-        )
+        created = await create_owned_group(rt, owner, name, kind)
+    except ValueError as exc:
+        return _refuse(str(exc))
     except Exception as exc:  # noqa: BLE001
         logger.warning("group create failed: %s", exc)
         return _store_unavailable()
-    record = attach_your_roles(created, policy.owner_role)
+    record = attach_your_roles(created, _policy(rt).owner_role)
     return {"success": True, "group": record, "your_roles": record["your_roles"]}
 
 
@@ -164,6 +190,27 @@ async def list_groups_tool(
     groups = [attach_your_roles(g, g.get("role")) for g in page["groups"]]
     return {
         "success": True, "npub": member, "groups": groups,
+        "total": page["total"], "limit": page["limit"], "offset": page["offset"],
+    }
+
+
+async def list_my_group_invites_tool(
+    rt: Any, npub: str, limit: int = DEFAULT_PAGE, offset: int = 0,
+) -> dict[str, Any]:
+    member, err = await _prove(rt, npub)
+    if err is not None:
+        return err
+    try:
+        size, skip = page_bounds(limit, offset)
+    except ValueError as exc:
+        return _refuse(str(exc))
+    try:
+        page = await (await rt.group_store()).list_invites_for(member, limit=size, offset=skip)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("group store unavailable: %s", type(exc).__name__)
+        return _store_unavailable()
+    return {
+        "success": True, "npub": member, "invites": page["invites"],
         "total": page["total"], "limit": page["limit"], "offset": page["offset"],
     }
 
@@ -625,6 +672,24 @@ def register(
             offset: How many groups to skip. Default 0.
         """
         return await list_groups_tool(rt, npub, limit=limit, offset=offset)
+
+    @tool
+    async def list_my_group_invites(
+        npub: str = "", limit: int = DEFAULT_PAGE, offset: int = 0,
+    ) -> dict[str, Any]:
+        """List one page of group invites waiting for you. Free.
+
+        Each row names the group, the role, and who invited you. Pass
+        ``offset`` from the previous page to continue. There is no fetch-all.
+        Accept with ``accept_group_invite`` or decline with
+        ``decline_group_invite``.
+
+        Args:
+            npub: Required. Your npub.
+            limit: Page size, 1 to 100. Default 20.
+            offset: How many invites to skip. Default 0.
+        """
+        return await list_my_group_invites_tool(rt, npub, limit=limit, offset=offset)
 
     @tool
     async def get_group(npub: str = "", group_id: str = "") -> dict[str, Any]:

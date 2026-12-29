@@ -202,6 +202,7 @@ REVOKE_PEER_GRANTS_UUID              = "47e92c6d-4517-5558-9d03-2f693684fad5"
 # Groups: opt-in. Registered only when OperatorRuntime.group_policy is set.
 CREATE_GROUP_UUID                    = "be5e10e7-cbab-5c7f-80b6-3b5a2763dbfd"
 LIST_GROUPS_UUID                     = "ccaff2ed-b0bf-5ea4-9e50-566a263f1f45"
+LIST_MY_GROUP_INVITES_UUID           = "06801e6d-8398-5d84-bd92-39176fbd0f08"
 GET_GROUP_UUID                       = "d47293e6-04b0-5fee-b8e4-934a9c1a3992"
 INVITE_GROUP_MEMBER_UUID             = "fe5f341d-c63c-5aa4-9a3b-bc6d85da103d"
 ACCEPT_GROUP_INVITE_UUID             = "5d483a41-3a99-5e15-ae7e-074e012c8d57"
@@ -565,6 +566,9 @@ _GROUP_LIST = [
     ToolIdentity(tool_id=LIST_GROUPS_UUID, capability="list_groups", category="free",
                  title="List groups", behavior=READS,
                  intent="List one page of groups the caller belongs to, with your_roles."),
+    ToolIdentity(tool_id=LIST_MY_GROUP_INVITES_UUID, capability="list_my_group_invites", category="free",
+                 title="List my group invites", behavior=READS,
+                 intent="List one page of group invites waiting for the caller."),
     ToolIdentity(tool_id=GET_GROUP_UUID, capability="get_group", category="free",
                  title="Get group", behavior=READS,
                  intent="Read one group the caller belongs to, with your_roles."),
