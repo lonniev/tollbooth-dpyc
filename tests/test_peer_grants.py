@@ -487,3 +487,149 @@ async def test_a_caller_proving_neither_party_is_refused(setup):
     tools = _register(rt)
     r = await tools["request_peer_grant"](patron_npub=patron, peer_npub=peer)
     assert r["error_code"] == ErrorCode.PROOF_REQUIRED
+
+
+# -- quirks pinned before group membership lands beside this path --------------
+# These record current behaviour. A later change that wants a different answer
+# updates the pin on purpose; it does not silently "fix" the quirk.
+
+
+@pytest.mark.asyncio
+async def test_quirk_a_peer_may_revoke_without_the_patron_proving(setup):
+    """revoke_peer_grant lets the peer drop its own grant. The patron need not prove."""
+    rt, _, patron, peer = setup
+    await _hold(rt, peer)
+    await _grant(rt, patron, peer)
+    tools = _register(rt)
+    gone = await tools["revoke_peer_grant"](npub=patron, peer_npub=peer)
+    assert gone["success"] and gone["revoked"]
+    assert await rt.peers.get(patron, peer) is None
+
+
+@pytest.mark.asyncio
+async def test_quirk_batch_peer_revoke_needs_the_patron_and_skips_step_up(setup):
+    """revoke_peer_grants is patron-only and, unlike revoke_holder_grants, never
+    asks a holder session for a Secure Courier step-up."""
+    rt, _, patron, peer = setup
+    await _hold(rt, peer)
+    await _grant(rt, patron, peer)
+    tools = _register(rt)
+    refused = await tools["revoke_peer_grants"](patron_npub=patron, peer_npubs=[peer])
+    assert refused["error_code"] == ErrorCode.PROOF_REQUIRED
+    assert await rt.peers.get(patron, peer) is not None
+
+    await _hold(rt, patron)
+    wiped = await tools["revoke_peer_grants"](patron_npub=patron, revoke_all=True)
+    assert wiped["success"] is True
+    assert wiped.get("status") != "step_up_required"
+    assert await rt.peers.get(patron, peer) is None
+
+
+@pytest.mark.asyncio
+async def test_quirk_list_peer_grants_returns_every_row_unpaginated(setup):
+    """list_peer_grants has no limit/offset: it returns every live grant."""
+    rt, _, patron, peer = setup
+    others = [_npub() for _ in range(3)]
+    await _hold(rt, patron)
+    await _grant(rt, patron, peer)
+    for other in others:
+        await _grant(rt, patron, other)
+    tools = _register(rt)
+    listed = await tools["list_peer_grants"](npub=patron)
+    assert listed["success"]
+    assert "limit" not in listed and "offset" not in listed
+    assert {p["peer_npub"] for p in listed["peers"]} == {peer, *others}
+
+
+@pytest.mark.asyncio
+async def test_quirk_memory_peer_store_lists_expired_rows_the_neon_store_hides():
+    """The in-memory double used by tool tests does not filter expiry on list.
+
+    PeerGrantStore.peers_of / patrons_of keep only expires_at > now. The
+    memory double returns every row. Tests that use the double must not
+    treat a listed expired grant as live.
+    """
+    store = MemoryPeerGrantStore()
+    patron, peer = "npub1patron", "npub1peer"
+    store.rows[(patron, peer)] = ("envelope", 1)
+    listed = await store.peers_of(patron)
+    assert listed == [{"peer_npub": peer, "expires_at": 1}]
+    assert await store.get(patron, peer) is None
+
+
+class _PeerGrantFakeVault:
+    """Just enough vault for PeerGrantStore SQL."""
+
+    def __init__(self) -> None:
+        self._cipher = object()
+        self.rows: dict[tuple[str, str], dict] = {}
+
+    def _t(self, table: str) -> str:
+        return table
+
+    def _encrypt(self, value: str) -> str:
+        return "enc:" + value
+
+    def _decrypt(self, value: str) -> str:
+        return value.removeprefix("enc:")
+
+    async def _execute(self, query: str, params: list | None = None) -> dict:
+        params = list(params or [])
+        sql = " ".join(query.split())
+        if sql.startswith("INSERT INTO peer_grants"):
+            patron, peer, envelope, expires_at = params
+            self.rows[(patron, peer)] = {
+                "patron_npub": patron, "peer_npub": peer,
+                "envelope_enc": envelope, "expires_at": int(expires_at),
+            }
+            return {"rows": []}
+        if "FROM peer_grants" in sql and "SELECT envelope_enc" in sql:
+            patron, peer, now = params
+            row = self.rows.get((patron, peer))
+            if row and row["expires_at"] > now:
+                return {"rows": [{"envelope_enc": row["envelope_enc"]}]}
+            return {"rows": []}
+        if "SELECT peer_npub, expires_at" in sql:
+            patron, now = params
+            rows = [
+                {"peer_npub": r["peer_npub"], "expires_at": r["expires_at"]}
+                for r in self.rows.values()
+                if r["patron_npub"] == patron and r["expires_at"] > now
+            ]
+            rows.sort(key=lambda r: r["peer_npub"])
+            return {"rows": rows}
+        if "SELECT patron_npub, expires_at" in sql:
+            peer, now = params
+            rows = [
+                {"patron_npub": r["patron_npub"], "expires_at": r["expires_at"]}
+                for r in self.rows.values()
+                if r["peer_npub"] == peer and r["expires_at"] > now
+            ]
+            rows.sort(key=lambda r: r["patron_npub"])
+            return {"rows": rows}
+        if sql.startswith("DELETE FROM peer_grants") and "peer_npub = $2" in sql:
+            patron, peer = params
+            gone = self.rows.pop((patron, peer), None)
+            return {"rows": [{"peer_npub": peer}] if gone else []}
+        if sql.startswith("DELETE FROM peer_grants"):
+            patron = params[0]
+            self.rows = {k: v for k, v in self.rows.items() if k[0] != patron}
+            return {"rows": []}
+        return {"rows": []}
+
+
+@pytest.mark.asyncio
+async def test_neon_peer_grant_store_hides_expired_rows():
+    """The live store lists only unexpired grants. Pin this before groups land."""
+    import time
+    vault = _PeerGrantFakeVault()
+    store = PeerGrantStore(vault)
+    patron, live, dead = "npub1p", "npub1live", "npub1dead"
+    now = int(time.time())
+    await store.put(patron, live, "live-env", now + 60)
+    await store.put(patron, dead, "dead-env", now - 1)
+    assert await store.get(patron, live) == "live-env"
+    assert await store.get(patron, dead) is None
+    assert [p["peer_npub"] for p in await store.peers_of(patron)] == [live]
+    assert [p["patron_npub"] for p in await store.patrons_of(live)] == [patron]
+    assert await store.patrons_of(dead) == []

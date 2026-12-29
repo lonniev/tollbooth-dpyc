@@ -199,6 +199,18 @@ LIST_ACTIVE_GRANTS_UUID              = "f082d784-cc44-57f8-9965-e9bcf476bce0"
 REVOKE_HOLDER_GRANTS_UUID            = "4f65c1da-5fb1-52de-9ceb-5f2b8fb9c164"
 REVOKE_PEER_GRANTS_UUID              = "47e92c6d-4517-5558-9d03-2f693684fad5"
 
+# Groups: opt-in. Registered only when OperatorRuntime.group_policy is set.
+CREATE_GROUP_UUID                    = "be5e10e7-cbab-5c7f-80b6-3b5a2763dbfd"
+LIST_GROUPS_UUID                     = "ccaff2ed-b0bf-5ea4-9e50-566a263f1f45"
+GET_GROUP_UUID                       = "d47293e6-04b0-5fee-b8e4-934a9c1a3992"
+INVITE_GROUP_MEMBER_UUID             = "fe5f341d-c63c-5aa4-9a3b-bc6d85da103d"
+ACCEPT_GROUP_INVITE_UUID             = "5d483a41-3a99-5e15-ae7e-074e012c8d57"
+DECLINE_GROUP_INVITE_UUID            = "f29c5b4e-b4ea-5378-a197-b3ee244e76e8"
+LEAVE_GROUP_UUID                     = "bb6f4e80-5948-5344-a751-3b63244b9254"
+REMOVE_GROUP_MEMBER_UUID             = "296cda21-0396-51be-a059-010cb3c9075f"
+LIST_GROUP_MEMBERS_UUID              = "addcf01d-9998-5945-81b9-b7417c469d84"
+DISSOLVE_GROUP_UUID                  = "55114b25-06ee-5fcb-a635-5d26354b50e0"
+
 # Oracle delegation
 ORACLE_ABOUT_UUID                    = "0acf5be2-48de-56b1-a3c4-ff3e981f3e80"
 ORACLE_GET_TAX_RATE_UUID             = "290f77f4-6a6c-5aa1-b2a9-382cb50dc687"
@@ -542,4 +554,43 @@ _STANDARD_LIST: list[ToolIdentity] = [
 # Build the UUID-keyed dict from the list.
 STANDARD_IDENTITIES: dict[str, ToolIdentity] = {
     ti.tool_id: ti for ti in _STANDARD_LIST
+}
+
+# Opt-in group tools. Not in STANDARD_IDENTITIES: an operator that never sets
+# group_policy does not expose them, and Reconcile does not offer them as new.
+_GROUP_LIST = [
+    ToolIdentity(tool_id=CREATE_GROUP_UUID, capability="create_group", category="free",
+                 title="Create group", behavior=CREATES,
+                 intent="Create a group the caller owns and join it in the owner role."),
+    ToolIdentity(tool_id=LIST_GROUPS_UUID, capability="list_groups", category="free",
+                 title="List groups", behavior=READS,
+                 intent="List one page of groups the caller belongs to, with your_roles."),
+    ToolIdentity(tool_id=GET_GROUP_UUID, capability="get_group", category="free",
+                 title="Get group", behavior=READS,
+                 intent="Read one group the caller belongs to, with your_roles."),
+    ToolIdentity(tool_id=INVITE_GROUP_MEMBER_UUID, capability="invite_group_member", category="free",
+                 title="Invite group member", behavior=CREATES_REMOTE,
+                 intent="Invite an npub to a group in a named role, by Secure Courier DM."),
+    ToolIdentity(tool_id=ACCEPT_GROUP_INVITE_UUID, capability="accept_group_invite", category="free",
+                 title="Accept group invite", behavior=CONSUMES_REMOTE,
+                 intent="Collect the invitee's signed approval and record the membership."),
+    ToolIdentity(tool_id=DECLINE_GROUP_INVITE_UUID, capability="decline_group_invite", category="free",
+                 title="Decline group invite", behavior=DELETES,
+                 intent="Decline an open invite to a group."),
+    ToolIdentity(tool_id=LEAVE_GROUP_UUID, capability="leave_group", category="free",
+                 title="Leave group", behavior=DELETES,
+                 intent="Leave a group the caller belongs to."),
+    ToolIdentity(tool_id=REMOVE_GROUP_MEMBER_UUID, capability="remove_group_member", category="free",
+                 title="Remove group member", behavior=DELETES_REMOTE,
+                 intent="Remove another member from a group; a holder session steps up first."),
+    ToolIdentity(tool_id=LIST_GROUP_MEMBERS_UUID, capability="list_group_members", category="free",
+                 title="List group members", behavior=READS,
+                 intent="List one page of a group's members, with the caller's your_roles."),
+    ToolIdentity(tool_id=DISSOLVE_GROUP_UUID, capability="dissolve_group", category="free",
+                 title="Dissolve group", behavior=DELETES_REMOTE,
+                 intent="Dissolve a group the caller owns; a holder session steps up first."),
+]
+
+GROUP_IDENTITIES: dict[str, ToolIdentity] = {
+    ti.tool_id: ti for ti in _GROUP_LIST
 }

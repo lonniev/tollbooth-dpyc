@@ -278,6 +278,7 @@ class OperatorRuntime:
         on_npub_proven: Any | None = None,
         oauth_provider: Any | None = None,
         holder_auth_url: str = "",
+        group_policy: Any | None = None,
     ) -> None:
         self._nsec_env_var = nsec_env_var
         self._credential_validator = credential_validator
@@ -350,6 +351,10 @@ class OperatorRuntime:
         self._holder_auth_url = holder_auth_url.rstrip("/")
         self._holder_store: Any | None = None  # lazy HolderStore
         self._peer_grant_store: Any | None = None  # lazy PeerGrantStore
+        self._group_store: Any | None = None  # lazy GroupStore
+        # Role names and who may invite or remove. None means this operator
+        # does not use groups; register_standard_tools then leaves the tools off.
+        self.group_policy = group_policy
         # One refresh at a time per (service, patron). A rotating single-use
         # refresh token cannot survive being spent twice at once — see
         # _oauth_refresh_lock.
@@ -980,6 +985,32 @@ class OperatorRuntime:
             description="Peer grant — let another npub see your account and pay for you",
             kind="approval",
         )
+        # Built-in template for a group invite: the invitee accepts a role
+        # in a group (tools/groups.py).
+        templates["group_invite"] = CredentialTemplate(
+            service="group_invite",
+            version=1,
+            fields={
+                "confirm": FieldSpec(
+                    required=True, sensitive=False,
+                    description="Any text — your signed reply is the approval",
+                ),
+            },
+            description="Group invite — join a group in the named role",
+            kind="approval",
+        )
+        templates["group_revoke"] = CredentialTemplate(
+            service="group_revoke",
+            version=1,
+            fields={
+                "confirm": FieldSpec(
+                    required=True, sensitive=False,
+                    description="Any text — your signed reply confirms the removal",
+                ),
+            },
+            description="Group revocation — confirm removing a member or dissolving a group",
+            kind="approval",
+        )
         # Built-in template for signing a statement by reply (tools/signature.py).
         templates["signature"] = CredentialTemplate(
             service="signature",
@@ -1093,12 +1124,13 @@ class OperatorRuntime:
         is the function name. Raises ``LookupError`` when none declares it, so
         a tool can never be registered without its title and behaviour.
         """
-        from tollbooth.tool_identity import STANDARD_IDENTITIES
+        from tollbooth.tool_identity import GROUP_IDENTITIES, STANDARD_IDENTITIES
 
         for tool_id, name in self._tool_func_names.items():
             if name == func_name and tool_id in self._tool_registry:
                 return self._tool_registry[tool_id]
-        for identity in (*self._tool_registry.values(), *STANDARD_IDENTITIES.values()):
+        extras = GROUP_IDENTITIES.values() if self.group_policy is not None else ()
+        for identity in (*self._tool_registry.values(), *STANDARD_IDENTITIES.values(), *extras):
             if identity.capability == func_name:
                 return identity
         raise LookupError(
@@ -1183,6 +1215,101 @@ class OperatorRuntime:
             from tollbooth.vaults.peer_grant_store import PeerGrantStore
             self._peer_grant_store = PeerGrantStore(await self.vault())
         return self._peer_grant_store
+
+    async def group_store(self) -> Any:
+        """Lazy accessor for the group store: who holds which role in which group."""
+        if self._group_store is None:
+            from tollbooth.vaults.group_store import GroupStore
+            self._group_store = GroupStore(await self.vault())
+        return self._group_store
+
+    async def membership_valid(self, group: dict[str, Any], row: dict[str, Any]) -> bool:
+        """Whether *row* is a live, Operator-signed membership in *group*."""
+        import json as _json
+
+        from tollbooth.identity_credential import (
+            IdentityCredentialError,
+            verify_group_membership,
+        )
+
+        if row.get("status") != "active" or not row.get("envelope"):
+            return False
+        try:
+            grant = _json.dumps(_json.loads(row["envelope"])["grant"])
+            claims = verify_group_membership(
+                grant,
+                expected_member_npub=row["member_npub"],
+                expected_group_id=group["group_id"],
+                expected_owner_npub=group["owner_npub"],
+                expected_role=row["role"],
+                expected_operator_hex=self.operator_pubkey_hex(),
+            )
+        except (IdentityCredentialError, KeyError, TypeError, ValueError):
+            return False
+        try:
+            revocations = await self.proof_grant_revocations()
+            return not await revocations.is_revoked(row["member_npub"], claims["created_at"])
+        except Exception as exc:  # noqa: BLE001 — unknown is not "granted"
+            logger.warning("membership revocation check unavailable: %s", type(exc).__name__)
+            return False
+
+    async def require_group_role(
+        self, npub: str, group_id: str, *roles: str,
+    ) -> dict[str, Any] | None:
+        """The gate for a tool that acts on a group's records.
+
+        The caller must prove ``npub``, and ``npub`` must hold an active
+        membership in ``group_id``. When *roles* is non-empty, that membership's
+        role must be one of them. Peer grants do not pass this gate: sponsoring
+        an account is not membership.
+        """
+        from tollbooth.constants import ErrorCode
+
+        if refused := await self.require_caller_proof(npub):
+            return refused
+        try:
+            member = resolve_npub(npub)
+        except ValueError:
+            return await self.require_caller_proof(npub)
+        try:
+            store = await self.group_store()
+            group = await store.get(group_id)
+            row = await store.get_member(group_id, member) if group else None
+        except Exception as exc:  # noqa: BLE001 — unknown is not "granted"
+            logger.warning("group membership check unavailable: %s", type(exc).__name__)
+            return _holder_store_unavailable()
+        if group is None or row is None or not await self.membership_valid(group, row):
+            return {
+                "success": False,
+                "error_code": ErrorCode.PROOF_REQUIRED,
+                "error": "You are not a member of that group.",
+            }
+        if roles and row["role"] not in roles:
+            return {
+                "success": False,
+                "error_code": ErrorCode.PROOF_REQUIRED,
+                "error": (
+                    f"This action needs one of these roles: {', '.join(roles)}. "
+                    f"Your role is {row['role']}."
+                ),
+            }
+        return None
+
+    async def your_roles_in(self, npub: str, group_id: str) -> list[str]:
+        """The roles ``npub`` holds in ``group_id``, for a record's ``your_roles``."""
+        from tollbooth.groups import your_roles
+
+        try:
+            member = resolve_npub(npub)
+            store = await self.group_store()
+            group = await store.get(group_id)
+            row = await store.get_member(group_id, member) if group else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("group membership read unavailable: %s", type(exc).__name__)
+            return []
+        if group is None or row is None or not await self.membership_valid(group, row):
+            return []
+        return your_roles(row["role"])
 
     async def require_caller_or_peer(self, npub: str) -> dict[str, Any] | None:
         """The gate for the four tools a patron's peer may call for them.
@@ -4702,6 +4829,7 @@ def register_standard_tools(
         credentials,
         credits,
         grants,
+        groups,
         identities,
         nostr_profile,
         oauth,
@@ -4766,6 +4894,10 @@ def register_standard_tools(
     proof.register(mcp, rt, tool, service_name=service_name)
     peer.register(mcp, rt, tool, service_name=service_name)
     grants.register(mcp, rt, tool, service_name=service_name)
+    if rt.group_policy is not None:
+        from tollbooth.tool_identity import GROUP_IDENTITIES
+        rt._tool_registry.update(GROUP_IDENTITIES)
+        groups.register(mcp, rt, tool, service_name=service_name)
     oracle.register(mcp, rt, tool, slug=slug)
     pricing.register(mcp, rt, tool, service_name=service_name)
     adoption.register(mcp, rt, tool)

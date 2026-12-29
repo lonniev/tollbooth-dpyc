@@ -33,9 +33,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # sha256 of every concern's statements rendered for the test schema "op_test".
-SCHEMA_DIGEST = "61ea6da30e83b4b2b749a01eb36575134f7c201f120f89a31d140255881360ea"
+SCHEMA_DIGEST = "8d6ee873c0e2c24680baf82cb9adf9e0e1bb15c4679712df74092465815e132f"
 
 Statements = Callable[[Callable[[str], str], str], list[str]]
 
@@ -63,6 +63,7 @@ def concerns() -> tuple[tuple[str, Statements], ...]:
     from tollbooth.coupons.vault import schema_statements as coupons
     from tollbooth.pricing_store import schema_statements as pricing
     from tollbooth.properties import schema_statements as properties
+    from tollbooth.vaults.group_store import schema_statements as groups
     from tollbooth.vaults.holder_store import schema_statements as holders
     from tollbooth.vaults.neon import (
         credential_schema_statements as credentials,
@@ -80,6 +81,7 @@ def concerns() -> tuple[tuple[str, Statements], ...]:
         ("credentials", credentials),
         ("holders", holders),
         ("peer_grants", peer_grants),
+        ("groups", groups),
         ("properties", properties),
     )
 

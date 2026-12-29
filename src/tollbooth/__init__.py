@@ -15,7 +15,10 @@ from tollbooth.certificate import UNDERSTOOD_PROTOCOLS, CertificateError, verify
 from tollbooth.config import TollboothConfig
 from tollbooth.constants import LOW_BALANCE_FLOOR_API_SATS, MAX_INVOICE_SATS
 from tollbooth.credential_vault_backend import CredentialVaultBackend, SessionBindingBackend
+from tollbooth.groups import DEFAULT_GROUP_POLICY, GroupPolicy
 from tollbooth.identity_credential import (
+    GROUP_MEMBERSHIP_LABEL,
+    GROUP_MEMBERSHIP_TAG,
     IDENTITY_CREDENTIAL_KIND,
     IDENTITY_CREDENTIAL_LABEL,
     IDENTITY_CREDENTIAL_TAG,
@@ -25,10 +28,12 @@ from tollbooth.identity_credential import (
     PROOF_GRANT_LABEL,
     PROOF_GRANT_TAG,
     IdentityCredentialError,
+    sign_group_membership,
     sign_identity_credential,
     sign_peer_grant,
     sign_proof_grant,
     verify_credential_chain,
+    verify_group_membership,
     verify_identity_credential,
     verify_peer_grant,
     verify_proof_grant,
@@ -60,7 +65,7 @@ from tollbooth.runtime import OperatorRuntime, resolve_npub
 from tollbooth.session_cache import SessionCache
 from tollbooth.shortlinks import create_shortlink
 from tollbooth.slug_tools import make_slug_tool
-from tollbooth.tool_identity import STANDARD_IDENTITIES, ToolIdentity, capability_uuid
+from tollbooth.tool_identity import GROUP_IDENTITIES, STANDARD_IDENTITIES, ToolIdentity, capability_uuid
 from tollbooth.vault_backend import VaultBackend
 from tollbooth.vault_encryption import VaultCipher
 from tollbooth.vaults import NeonQueryError, NeonVault, TheBrainVault
@@ -295,8 +300,12 @@ except ImportError:
 
 __all__ = [
     "AUTHORITY_BASE_CATALOG",
+    "DEFAULT_GROUP_POLICY",
     # Credential Card
     "DEFAULT_REGISTRY_URL",
+    "GROUP_IDENTITIES",
+    "GROUP_MEMBERSHIP_LABEL",
+    "GROUP_MEMBERSHIP_TAG",
     "IDENTITY_CREDENTIAL_KIND",
     "IDENTITY_CREDENTIAL_LABEL",
     "IDENTITY_CREDENTIAL_TAG",
@@ -342,12 +351,12 @@ __all__ = [
     "CourierValidationError",
     "CredentialTemplate",
     "CredentialVaultBackend",
-    # Registry
     "DPYCRegistry",
     "EnvironmentSnapshot",
     "FieldSpec",
     "FiniteSupplyConstraint",
     "FreeTrialConstraint",
+    "GroupPolicy",
     "HappyHourConstraint",
     "IdentityCredentialError",
     "InvoiceRecord",
@@ -448,6 +457,7 @@ __all__ = [
     "resolve_oracle_service",
     "resolve_relays",
     "resolve_route",
+    "sign_group_membership",
     # Identity Credential
     "sign_identity_credential",
     "sign_peer_grant",
@@ -459,6 +469,7 @@ __all__ = [
     "validate_step",
     "verify_certificate_auto",
     "verify_credential_chain",
+    "verify_group_membership",
     "verify_identity_credential",
     "verify_nostr_certificate",
     "verify_peer_grant",

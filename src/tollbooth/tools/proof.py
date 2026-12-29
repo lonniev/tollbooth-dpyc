@@ -48,8 +48,15 @@ PEER_SERVICE = "peer_grant"
 SIGNATURE_SERVICE = "signature"
 # A holder session confirming it may revoke another connection's grant, or every grant.
 GRANT_REVOKE_SERVICE = "grant_revoke"
+# A group invite the invitee accepts by signed reply (tools/groups.py).
+GROUP_INVITE_SERVICE = "group_invite"
+# A holder session confirming it may remove a group member or dissolve a group.
+GROUP_REVOKE_SERVICE = "group_revoke"
 # Every approval service whose open channels share one patron's DM queue.
-_APPROVAL_SERVICES = (PROOF_SERVICE, PEER_SERVICE, SIGNATURE_SERVICE, GRANT_REVOKE_SERVICE)
+_APPROVAL_SERVICES = (
+    PROOF_SERVICE, PEER_SERVICE, SIGNATURE_SERVICE, GRANT_REVOKE_SERVICE,
+    GROUP_INVITE_SERVICE, GROUP_REVOKE_SERVICE,
+)
 
 
 def _is_approval_state(state: str) -> bool:

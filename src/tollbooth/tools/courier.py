@@ -289,6 +289,13 @@ async def forget_credentials_tool(
                 await (await rt.peer_grant_store()).remove_all(target_npub)
             except Exception:
                 logger.warning("peer grants not dropped on forget", exc_info=True)
+        # Membership envelopes minted before the watermark no longer verify;
+        # dropping the rows is housekeeping, same as peer grants.
+        if result.get("proof_grants_revoked") and getattr(rt, "group_policy", None) is not None:
+            try:
+                await (await rt.group_store()).drop_npub(target_npub)
+            except Exception:
+                logger.warning("group memberships not dropped on forget", exc_info=True)
         # The watermark already refuses every held grant; dropping them from
         # the wallets is housekeeping, so a failure here changes no answer.
         if result.get("proof_grants_revoked") and rt.holder_auth_enabled:
