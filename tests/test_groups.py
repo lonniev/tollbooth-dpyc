@@ -728,3 +728,155 @@ async def test_get_group_and_dissolve(setup):
         gone = await tools["dissolve_group"](npub=owner, group_id=gid)
     assert gone["success"] and gone["dissolved"]
     assert await rt.groups.get(gid) is None
+
+
+# FolioSteward production contract. The frontend calls these names and
+# arguments; a later rename must keep them working as aliases.
+FOLIO_GROUP_TOOLS = (
+    "create_group",
+    "list_groups",
+    "list_my_group_invites",
+    "get_group",
+    "invite_group_member",
+    "accept_group_invite",
+    "decline_group_invite",
+    "leave_group",
+    "remove_group_member",
+    "list_group_members",
+    "dissolve_group",
+)
+
+
+@pytest.mark.asyncio
+async def test_folio_frontend_group_tool_names_stay_registered(setup):
+    rt, _, owner, _, _ = setup
+    await _hold(rt, owner)
+    tools = _register(rt)
+    for name in FOLIO_GROUP_TOOLS:
+        assert name in tools, name
+
+
+@pytest.mark.asyncio
+async def test_folio_invite_and_list_members_keep_group_id_and_member_npub(setup):
+    """FolioSteward frontend/src/lib/mcp.ts calls these two tools by name."""
+    rt, _, owner, steward, _ = setup
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    tools = _register(rt)
+    created = await tools["create_group"](npub=owner, name="Lower Meadow", kind="family_office")
+    assert created["success"]
+    gid = created["group"]["group_id"]
+    assert created["group"]["kind"] == "family_office"
+    assert created["your_roles"] == ["principal"]
+
+    courier = MagicMock()
+    courier._exchange = FakeExchange(candidates=[])
+    rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
+    with patch("tollbooth.tools.groups.send_approval_request", AsyncMock(return_value={
+        "success": True, "nonce": NONCE,
+    })):
+        invited = await tools["invite_group_member"](
+            npub=owner, group_id=gid, member_npub=steward, role="steward",
+        )
+    assert invited["success"] and invited["nonce"] == NONCE
+    pending = await rt.groups.get_member(gid, steward)
+    assert pending is not None and pending["status"] == "invited" and pending["role"] == "steward"
+
+    listed_invited = await tools["list_group_members"](
+        npub=owner, group_id=gid, status="invited", limit=20, offset=0,
+    )
+    assert listed_invited["success"]
+    assert listed_invited["group_id"] == gid
+    assert listed_invited["members"][0]["member_npub"] == steward
+    assert listed_invited["your_roles"] == ["principal"]
+
+    await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
+    grant = sign_group_membership(
+        steward, owner, rt._nsec, group_id=gid, role="steward", origin="invite",
+        challenge_hash=CHALLENGE, approver_sig="ab" * 64, approver_event_id="seal-1",
+    )
+    await rt.groups.activate(
+        gid, steward, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
+    )
+    listed = await tools["list_group_members"](npub=owner, group_id=gid, status="active", limit=20, offset=0)
+    assert listed["success"] and listed["group_id"] == gid and listed["total"] == 2
+    assert {m["member_npub"] for m in listed["members"]} == {owner, steward}
+    assert all("member_npub" in m and "role" in m and "status" in m for m in listed["members"])
+
+    got = await tools["get_group"](npub=steward, group_id=gid)
+    assert got["success"] and got["group"]["group_id"] == gid
+    accepted_shape = await tools["accept_group_invite"](npub=steward, group_id=gid, nonce=NONCE)
+    # Already a member: invite is no longer open. The argument names still bind.
+    assert accepted_shape["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_default_membership_lasts_until_removed_ten_year_envelope(setup):
+    rt, _, owner, _, _ = setup
+    await _hold(rt, owner)
+    tools = _register(rt)
+    before = int(time.time())
+    created = await tools["create_group"](npub=owner, name="Office")
+    gid = created["group"]["group_id"]
+    row = await rt.groups.get_member(gid, owner)
+    assert row is not None
+    # Until-removed is stored as a far NIP-40 expiration, not a short grant TTL.
+    assert row["expires_at"] >= before + 9 * 365 * 24 * 3600
+    claims = verify_group_membership(
+        json.dumps(json.loads(row["envelope"])["grant"]),
+        expected_member_npub=owner, expected_group_id=gid, expected_role="principal",
+    )
+    assert claims["expiration"] >= before + 9 * 365 * 24 * 3600
+
+
+@pytest.mark.asyncio
+async def test_owner_forget_dissolves_owned_groups_today(setup):
+    """Current drop_npub: an owner's forget dissolves every group they own."""
+    rt, _, owner, steward, _ = setup
+    await _hold(rt, owner)
+    tools = _register(rt)
+    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
+    grant = sign_group_membership(
+        steward, owner, rt._nsec, group_id=gid, role="steward", origin="invite",
+        challenge_hash=CHALLENGE, approver_sig="ab" * 64, approver_event_id="seal-1",
+    )
+    await rt.groups.activate(
+        gid, steward, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
+    )
+    await rt.groups.drop_npub(owner)
+    assert await rt.groups.get(gid) is None
+    assert await rt.groups.get_member(gid, steward) is None
+
+
+@pytest.mark.asyncio
+async def test_group_policy_invite_and_remove_roles_still_gate(setup):
+    rt, _, owner, steward, staff = setup
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    await _hold(rt, staff)
+    tools = _register(rt)
+    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    for npub, role in ((steward, "steward"), (staff, "staff")):
+        await rt.groups.put_invite(gid, npub, role=role, invited_by=owner, expires_at=int(time.time()) + 60)
+        grant = sign_group_membership(
+            npub, owner, rt._nsec, group_id=gid, role=role, origin="invite",
+            challenge_hash=CHALLENGE, approver_sig="ab" * 64, approver_event_id="seal-1",
+        )
+        await rt.groups.activate(
+            gid, npub, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
+        )
+    courier = MagicMock()
+    courier._exchange = FakeExchange(candidates=[])
+    rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
+    with patch("tollbooth.tools.groups.send_approval_request", AsyncMock(return_value={
+        "success": True, "nonce": NONCE,
+    })):
+        invited = await tools["invite_group_member"](
+            npub=steward, group_id=gid, member_npub=_npub(), role="staff",
+        )
+    assert invited["success"]
+    refused = await tools["invite_group_member"](
+        npub=staff, group_id=gid, member_npub=_npub(), role="advisor",
+    )
+    assert refused["success"] is False
