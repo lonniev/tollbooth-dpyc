@@ -1089,26 +1089,38 @@ async def buy_credits(
         if authority_broke:
             authority_name = auth_info.get("name") or "this service's Authority"
             authority_npub = auth_info.get("npub", "")
+            courier = None
             try:
+                courier = await rt.courier()
                 _dun_self_low_cert_balance(
-                    await rt.courier(),
+                    courier,
                     rt.operator_npub(),
                     authority_name,
                     service_name or slug,
+                    patron_npub=npub,
+                    amount_sats=amount_sats,
+                    authority_npub=authority_npub,
+                    authority_nip05=str(auth_info.get("nip05") or ""),
                 )
             except Exception:
                 logger.debug(
                     "could not dispatch self low-cert-balance DM",
                     exc_info=True,
                 )
+            notified = (
+                courier is not None and getattr(courier, "_exchange", None) is not None
+            )
+            refill = (
+                " The operator has been notified to refill it."
+                if notified else ""
+            )
             return {
                 "success": False,
                 "error_code": ErrorCode.AUTHORITY_INSUFFICIENT_BALANCE,
                 "error": (
                     "This service cannot certify new credit purchases right "
                     "now: its certification balance at its Authority "
-                    f"({authority_name}) is exhausted. The operator has been "
-                    "notified to refill it. Please try again soon."
+                    f"({authority_name}) is exhausted.{refill} Please try again soon."
                 ),
                 "next_steps": [
                     ("Wait a few minutes, then retry purchase_credits — the "

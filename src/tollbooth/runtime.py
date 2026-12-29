@@ -793,7 +793,8 @@ class OperatorRuntime:
         """Ask this operator's human, by a DM to its own npub, to fund an outside
         account that has run dry: an LLM router's credits, an X developer app's.
 
-        Pricing Studio shows a DM an operator sends itself. The plea stays on the
+        The plea is signed by a throwaway key, because a client does not show a
+        DM the operator sends itself. The plea stays on the
         relays for ``PLEA_LASTS_S`` so it waits for a human who is not looking,
         and repeats at most every ``PLEA_REPEAT_S`` per ``cause`` while the
         outage lasts: the relays remember the last one (a public
@@ -820,7 +821,7 @@ class OperatorRuntime:
             try:
                 if exchange.has_recent_tagged_dm(self_npub, tag, within_seconds=PLEA_REPEAT_S):
                     return  # this plea is still fresh on the relays
-                exchange.send_dm(
+                exchange.send_dm_from_ephemeral(
                     self_npub, text, extra_tags=[["t", tag]], expires_in=PLEA_LASTS_S,
                 )
             except Exception:  # a plea never breaks its caller
@@ -846,7 +847,7 @@ class OperatorRuntime:
 
         def _run() -> None:
             try:
-                exchange.send_dm(self_npub, text, expires_in=PLEA_LASTS_S)
+                exchange.send_dm_from_ephemeral(self_npub, text, expires_in=PLEA_LASTS_S)
             except Exception:  # a "resolved" note is a courtesy
                 logger.debug("plea-resolved %s not sent (best-effort)", cause, exc_info=True)
 
@@ -4718,24 +4719,90 @@ _PLEA_MESSAGE_MAX = 2000
 _AUTHORITY_DUNNING_TAG = "dpyc-dunning"
 
 
+def _short_npub(npub: str) -> str:
+    return npub[:16] + "…" if len(npub) > 20 else npub
+
+
+def _alias_ok(alias: str) -> bool:
+    from tollbooth.nip05 import looks_like_nip05
+
+    return bool(alias) and looks_like_nip05(alias)
+
+
+def _known_nip05(npub: str) -> str:
+    """A NIP-05 alias the SDK can already read for *npub*, or empty.
+
+    Kind-0 is the public profile. An alias that is missing or not shaped
+    like ``name@domain`` is left out; nothing is guessed from a display name.
+    """
+    if not npub:
+        return ""
+    try:
+        from tollbooth.nip05 import looks_like_nip05
+        from tollbooth.nostr_profile import fetch_profile
+
+        profile = fetch_profile(npub) or {}
+        alias = str(profile.get("nip05") or "").strip()
+        return alias if looks_like_nip05(alias) else ""
+    except Exception:  # noqa: BLE001 — an unknown alias is omitted
+        return ""
+
+
+def _low_cert_notice(
+    *,
+    patron_npub: str,
+    amount_sats: int,
+    operator_label: str,
+    authority_name: str,
+    patron_nip05: str = "",
+    operator_nip05: str = "",
+    authority_nip05: str = "",
+) -> str:
+    """Lonnie's wording for the operator reminder, filled from known data."""
+    patron = " ".join(part for part in (patron_nip05, _short_npub(patron_npub)) if part)
+    operator = operator_label or "this service"
+    if operator_nip05:
+        operator = f"{operator} / {operator_nip05}"
+    authority = authority_nip05 or authority_name or "its Authority"
+    return (
+        f"Patron {patron} attempted to top up {int(amount_sats)} sats and was "
+        f"denied because the Operator {operator} needs to purchase more "
+        f"certified sats from its Authority {authority}.\n"
+        "Call your Authority's purchase_credits to add certification credits, "
+        "then patrons can resume buying."
+    )
+
+
 def _dun_self_low_cert_balance(
-    courier: Any, self_npub: str, authority_name: str, operator_label: str,
+    courier: Any,
+    self_npub: str,
+    authority_name: str,
+    operator_label: str,
+    *,
+    patron_npub: str = "",
+    amount_sats: int = 0,
+    authority_npub: str = "",
+    authority_nip05: str = "",
 ) -> None:
-    """Best-effort, relay-deduped self-notice that our cert balance is dry.
+    """Best-effort, relay-deduped notice that our cert balance is dry.
 
     Fired when this actor's ``purchase_credits`` is refused because *our own*
     certification balance at our parent Authority is exhausted. The paid
     ``certify_credits`` fee debits the **purchasing actor's** ledger at the
     Authority (see ``debit_or_deny``), not the Authority's own funds — so the
     party that must act is *this* Operator or sub-Authority, which refills by
-    calling its Authority's ``purchase_credits``. The reminder is therefore a
-    self-DM to our own npub (which Pricing Studio surfaces). The parent
-    Authority owner cannot fix a downstream balance and is not notified.
+    calling its Authority's ``purchase_credits``. The reminder goes to our own
+    npub from a fresh ephemeral key, the same delivery ``open_channel`` uses
+    for a login request to the operator: a DM signed by the operator's own
+    key is not shown by clients. The parent Authority owner cannot fix a
+    downstream balance and is not notified.
 
     Relay-as-cache dedup: the marker DM self-expires (~10 min, NIP-40), so we
     query the relays first and skip if one is still queued — at most one
-    reminder per window. All relay I/O runs on a daemon thread so the patron's
-    purchase response is never delayed; failures are swallowed (courtesy DM).
+    reminder per window. The query matches recipient and marker, not author,
+    because each ephemeral sender is a different key. All relay I/O runs on a
+    daemon thread so the patron's purchase response is never delayed; failures
+    are swallowed (courtesy DM).
     """
     if courier is None:
         return
@@ -4743,24 +4810,24 @@ def _dun_self_low_cert_balance(
     if exchange is None or not self_npub:
         return
 
-    message = (
-        "⚡ DPYC certification balance low\n\n"
-        f"A patron just tried to buy credits from \"{operator_label}\", but the "
-        "purchase could not be certified: your certification balance at your "
-        f"Authority ({authority_name}) is exhausted.\n\n"
-        "Patrons cannot top off until you refill. Call your Authority's "
-        "purchase_credits to add certification credits, then patrons can "
-        "resume buying.\n\n"
-        "(You will get at most one reminder per ~10 minutes while this lasts.)"
-    )
-
     def _run() -> None:
         try:
             if exchange.has_recent_tagged_dm(
                 self_npub, _AUTHORITY_DUNNING_TAG, within_seconds=600,
             ):
                 return  # an equivalent reminder is still queued on the relay
-            exchange.send_dm(
+            message = _low_cert_notice(
+                patron_npub=patron_npub,
+                amount_sats=amount_sats,
+                operator_label=operator_label,
+                authority_name=authority_name,
+                patron_nip05=_known_nip05(patron_npub),
+                operator_nip05=_known_nip05(self_npub),
+                authority_nip05=(
+                    authority_nip05 if _alias_ok(authority_nip05) else _known_nip05(authority_npub)
+                ),
+            )
+            exchange.send_dm_from_ephemeral(
                 self_npub,
                 message,
                 extra_tags=[["t", _AUTHORITY_DUNNING_TAG]],

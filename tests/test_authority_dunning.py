@@ -1,25 +1,19 @@
-"""Tests for the low-cert-balance self-notice path.
+"""Tests for the low-cert-balance notice path.
 
 When an actor's ``purchase_credits`` is refused because *its own* balance at
-its certifying Authority is exhausted (the ``certify_credits`` fee debits the
-purchasing actor's ledger, not the Authority's), the SDK:
-
-1. Returns a kind ``authority_insufficient_balance`` situation to the patron
-   instead of leaking the raw "Insufficient balance: 0 sats ..." string, and
-2. Sends a single marker-tagged reminder DM to the actor's **own** npub (a
-   self-notice the operator/sub-Authority admin sees in Pricing Studio — the
-   party that must refill by calling its Authority's ``purchase_credits``),
-   deduped against the relay's own event store (relay-as-cache) so repeated
-   patron attempts in the ~10-minute NIP-40 window do not spam.
-
-These tests cover the two units that implement that: the NIP-04 marker tag
-+ relay query helper (``nostr_credentials``) and the self-notice dispatcher
-(``runtime._dun_self_low_cert_balance``).
+its certifying Authority is exhausted, the SDK returns a kind
+``authority_insufficient_balance`` situation to the patron and sends one
+marker-tagged reminder to the actor's own npub. The reminder is signed by a
+fresh ephemeral key, the same delivery a login request to the operator uses,
+because clients do not surface a DM from yourself. Dedup matches the marker
+and the recipient, not the author, so a later ephemeral sender still sees the
+reminder that is already queued.
 """
 
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from pynostr.key import PrivateKey
@@ -53,7 +47,6 @@ def test_nip04_dm_carries_extra_tags():
     assert event["kind"] == 4
     assert ["t", "dpyc-dunning"] in event["tags"]
     assert ["p", recipient_hex] in event["tags"]
-    # expiration tag is still present (NIP-40 self-expiry powers the dedup)
     assert any(t[0] == "expiration" for t in event["tags"])
 
 
@@ -68,6 +61,32 @@ def test_nip04_dm_without_extra_tags_unchanged():
     assert tag_names == ["p", "expiration"]
 
 
+def test_ephemeral_send_signs_the_kind4_leg_with_a_throwaway_key(monkeypatch):
+    """The notice author is not the operator key, and the marker stays queryable."""
+    ex = _make_exchange()
+    recipient = PrivateKey().public_key.bech32()
+    published: list[str] = []
+
+    def capture(message, target_relay=None):
+        published.append(message)
+        return True, ""
+
+    monkeypatch.setattr(ex, "_publish_event", capture)
+    ex.send_dm_from_ephemeral(
+        recipient, "refill", extra_tags=[["t", "dpyc-dunning"]],
+    )
+    kind4 = [
+        json.loads(msg)[1] for msg in published
+        if json.loads(msg)[0] == "EVENT" and json.loads(msg)[1].get("kind") == 4
+    ]
+    assert kind4
+    event = kind4[0]
+    assert event["pubkey"] != ex._pubkey_hex
+    assert ["t", "dpyc-dunning"] in event["tags"]
+    from tollbooth.npub import npub_to_hex
+    assert ["p", npub_to_hex(recipient)] in event["tags"]
+
+
 # ── relay-as-cache query ─────────────────────────────────────────────
 
 
@@ -78,8 +97,8 @@ def test_has_recent_tagged_dm_disabled_returns_false():
     assert ex.has_recent_tagged_dm("npub1whatever", "dpyc-dunning") is False
 
 
-def test_has_recent_tagged_dm_builds_author_scoped_filter(monkeypatch):
-    """The dedup query filters by our authorship + recipient + marker tag."""
+def test_has_recent_tagged_dm_matches_recipient_and_tag_not_author(monkeypatch):
+    """An ephemeral sender changes the author, so dedup ignores authorship."""
     ex = _make_exchange()
     recipient_npub = PrivateKey().public_key.bech32()
     captured: dict = {}
@@ -96,9 +115,9 @@ def test_has_recent_tagged_dm_builds_author_scoped_filter(monkeypatch):
 
     f = captured["filt"]
     assert f["kinds"] == [4]
-    assert f["authors"] == [ex._pubkey_hex]
+    assert "authors" not in f
     assert f["#t"] == ["dpyc-dunning"]
-    assert f["#p"]  # recipient hex present
+    assert f["#p"]
     assert "since" in f and f["limit"] == 1
 
 
@@ -119,6 +138,7 @@ class _FakeExchange:
         self._has_recent = has_recent
         self.recent_args = None
         self.sent: list = []
+        self.sent_as: list = []
 
     def has_recent_tagged_dm(self, npub, tag, *, within_seconds=600):
         self.recent_args = (npub, tag, within_seconds)
@@ -126,6 +146,9 @@ class _FakeExchange:
 
     def send_dm(self, npub, message, *, extra_tags=None):
         self.sent.append((npub, message, extra_tags))
+
+    def send_dm_from_ephemeral(self, npub, message, *, extra_tags=None, expires_in=600):
+        self.sent_as.append((npub, message, extra_tags))
 
 
 class _FakeCourier:
@@ -146,24 +169,55 @@ def inline_threads(monkeypatch):
                 self._target()
 
     monkeypatch.setattr(rt_mod.threading, "Thread", _InlineThread)
+    monkeypatch.setattr(rt_mod, "_known_nip05", lambda npub: "")
 
 
-def test_dun_sends_marker_tagged_dm_to_self_when_not_queued(inline_threads):
+def test_dun_sends_from_an_ephemeral_key_to_the_operator(inline_threads):
     ex = _FakeExchange(has_recent=False)
+    patron = "npub1patronxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     rt_mod._dun_self_low_cert_balance(
         _FakeCourier(ex), "npub1self", "NorthAmerica", "optionality",
+        patron_npub=patron, amount_sats=1500, authority_npub="npub1auth",
     )
 
-    assert len(ex.sent) == 1
-    npub, message, extra_tags = ex.sent[0]
-    # Self-notice: the DM targets the purchasing actor's own npub, never the
-    # parent Authority's.
+    assert ex.sent == []
+    assert len(ex.sent_as) == 1
+    npub, message, extra_tags = ex.sent_as[0]
     assert npub == "npub1self"
     assert extra_tags == [["t", rt_mod._AUTHORITY_DUNNING_TAG]]
+    assert "1500 sats" in message
+    assert patron[:16] in message
     assert "optionality" in message
     assert "NorthAmerica" in message
-    # deduped against a ~10-minute window, keyed on our own npub
+    assert "purchase_credits" in message
+    assert "NIP-" not in message
     assert ex.recent_args == ("npub1self", rt_mod._AUTHORITY_DUNNING_TAG, 600)
+
+
+def test_notice_includes_aliases_only_when_known():
+    with_alias = rt_mod._low_cert_notice(
+        patron_npub="npub1patronxxxxxxxx",
+        amount_sats=42,
+        operator_label="Good Earth",
+        authority_name="Prime",
+        patron_nip05="pat@example.com",
+        operator_nip05="earth@example.com",
+        authority_nip05="prime@example.com",
+    )
+    assert "pat@example.com" in with_alias
+    assert "Good Earth / earth@example.com" in with_alias
+    assert "prime@example.com" in with_alias
+    assert "Prime" not in with_alias.split("Authority", 1)[1]
+
+    bare = rt_mod._low_cert_notice(
+        patron_npub="npub1patronxxxxxxxx",
+        amount_sats=42,
+        operator_label="Good Earth",
+        authority_name="Prime",
+    )
+    assert "@" not in bare
+    assert "Prime" in bare
+    assert "Good Earth" in bare
 
 
 def test_dun_skips_send_when_reminder_already_queued(inline_threads):
@@ -171,12 +225,35 @@ def test_dun_skips_send_when_reminder_already_queued(inline_threads):
     rt_mod._dun_self_low_cert_balance(
         _FakeCourier(ex), "npub1self", "NorthAmerica", "optionality",
     )
-    assert ex.sent == []
+    assert ex.sent_as == []
 
 
 def test_dun_noop_without_courier(inline_threads):
-    # No courier / no self npub must never raise on the patron's critical path.
     rt_mod._dun_self_low_cert_balance(None, "npub1self", "NA", "optionality")
     rt_mod._dun_self_low_cert_balance(
         _FakeCourier(_FakeExchange(False)), "", "NA", "x",
     )
+
+
+def test_dun_returns_before_the_relay_work_finishes(monkeypatch):
+    """The patron response must not wait on the reminder."""
+    started = []
+
+    class _Slow:
+        def __init__(self, target=None, daemon=None):
+            self._target = target
+            started.append(daemon)
+
+        def start(self):
+            # Do not run the target: a blocking send would hang this test
+            # if the helper waited for the thread.
+            time.sleep(0)
+
+    monkeypatch.setattr(rt_mod.threading, "Thread", _Slow)
+    ex = _FakeExchange(has_recent=False)
+    rt_mod._dun_self_low_cert_balance(
+        _FakeCourier(ex), "npub1self", "NA", "op",
+        patron_npub="npub1p", amount_sats=1,
+    )
+    assert started == [True]
+    assert ex.sent_as == []
