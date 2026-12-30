@@ -1,1 +1,0 @@
-- Teams are the SDK membership primitive: `team_ref` is `team_id@home_operator_npub`, roles map onto manage, act, view and fund, and `expires_in` on invite uses grant durations. The previous group tool names and `group_id` stay as aliases. `forget_credentials` asks the owner to `transfer_team` when another member remains, and dissolves only when the owner is the sole member.
