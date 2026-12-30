@@ -228,8 +228,33 @@ async def create_team_tool(
     }
 
 
+async def _scope_member(rt: Any, member: str, group_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The scope team, when *member* owns it or holds an active membership."""
+    team, err = await _load_team(rt, group_id)
+    if err is not None:
+        return None, err
+    assert team is not None
+    if team.get("owner_npub") == member:
+        return team, None
+    gate = await rt.require_group_role(member, team["group_id"])
+    if gate is not None:
+        return None, _refuse("Only a member or the owner of that team can list it.")
+    return team, None
+
+
+async def _with_member_counts(rt: Any, teams: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    store = await rt.group_store()
+    out = []
+    for team in teams:
+        counted = dict(team)
+        counted["member_count"] = await store.count_active(team["team_id"])
+        out.append(counted)
+    return out
+
+
 async def list_teams_tool(
     rt: Any, npub: str, kind: str = "", limit: int = DEFAULT_PAGE, offset: int = 0,
+    owner_npub: str = "", group_id: str = "",
 ) -> dict[str, Any]:
     member, err = await _prove(rt, npub)
     if err is not None:
@@ -239,8 +264,56 @@ async def list_teams_tool(
         kind_clean = clip_kind(kind) if kind else ""
     except ValueError as exc:
         return _refuse(str(exc))
+    owner_scope = str(owner_npub or "").strip()
+    group_scope = str(group_id or "").strip()
+    if owner_scope and group_scope:
+        return _refuse("Pass owner_npub or group_id, not both.")
+    if owner_scope:
+        owner_err = rt.npub_validation_error(owner_scope, param="owner_npub")
+        if owner_err is not None:
+            return owner_err
+        owner_scope = rt.resolve_npub(owner_scope)
     try:
-        page = await (await rt.group_store()).list_for_member(
+        store = await rt.group_store()
+        if group_scope:
+            scope, scope_err = await _scope_member(rt, member, group_scope)
+            if scope_err is not None:
+                return scope_err
+            assert scope is not None
+            page = await store.list_children(scope["group_id"], limit=size, offset=skip, kind=kind_clean)
+            teams = []
+            for group in page["groups"]:
+                row = await store.get_member(group["group_id"], member)
+                role = row["role"] if row and row.get("status") == "active" else None
+                teams.append(_public_team(rt, group, role))
+            teams = await _with_member_counts(rt, teams)
+            return {
+                "success": True, "npub": member, "teams": teams,
+                "total": page["total"], "limit": page["limit"], "offset": page["offset"],
+                "group_id": scope["group_id"],
+            }
+        if owner_scope:
+            owned = await store.list_owned(owner_scope)
+            if kind_clean:
+                owned = [group for group in owned if group.get("kind") == kind_clean]
+            if member != owner_scope:
+                visible = []
+                for group in owned:
+                    row = await store.get_member(group["group_id"], member)
+                    if row and row.get("status") == "active":
+                        visible.append({**group, "role": row["role"]})
+                owned = visible
+            else:
+                owned = [{**group, "role": (await store.get_member(group["group_id"], member) or {}).get("role")} for group in owned]
+            page_rows = owned[skip: skip + size]
+            teams = [_public_team(rt, group, group.get("role")) for group in page_rows]
+            teams = await _with_member_counts(rt, teams)
+            return {
+                "success": True, "npub": member, "teams": teams,
+                "total": len(owned), "limit": size, "offset": skip,
+                "owner_npub": owner_scope,
+            }
+        page = await store.list_for_member(
             member, limit=size, offset=skip, kind=kind_clean,
         )
     except Exception as exc:  # noqa: BLE001
@@ -720,9 +793,53 @@ async def dissolve_team_tool(
     }
 
 
+async def _team_in_scope(
+    rt: Any, member: str, *, team_ref: str, group_id: str, kind: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Resolve the team to list, and apply the scope gate when one is named."""
+    group_scope = str(group_id or "").strip()
+    kind_clean = ""
+    if kind:
+        try:
+            kind_clean = clip_kind(kind)
+        except ValueError as exc:
+            return None, _refuse(str(exc))
+    if not group_scope:
+        if not str(team_ref or "").strip():
+            return None, _refuse("team_ref is required.")
+        return await _load_team(rt, team_ref)
+    scope, scope_err = await _scope_member(rt, member, group_scope)
+    if scope_err is not None:
+        return None, scope_err
+    assert scope is not None
+    if str(team_ref or "").strip():
+        team, err = await _load_team(rt, team_ref)
+        if err is not None:
+            return None, err
+        assert team is not None
+        if team["group_id"] != scope["group_id"] and (team.get("parent_id") or "") != scope["group_id"]:
+            return None, _refuse("That team is not in this group.")
+        return team, None
+    if not kind_clean:
+        return None, _refuse("Pass team_ref, or kind with group_id.")
+    try:
+        page = await (await rt.group_store()).list_children(
+            scope["group_id"], limit=2, offset=0, kind=kind_clean,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("team store unavailable: %s", type(exc).__name__)
+        return None, _store_unavailable()
+    matches = page["groups"]
+    if not matches:
+        return None, _refuse(f"No team of kind {kind_clean!r} in that group.")
+    if len(matches) > 1 or int(page["total"]) > 1:
+        return None, _refuse("More than one team of that kind is in this group. Pass team_ref.")
+    return matches[0], None
+
+
 async def list_team_members_tool(
-    rt: Any, npub: str, team_ref: str, limit: int = DEFAULT_PAGE, offset: int = 0,
-    status: str = "active",
+    rt: Any, npub: str, team_ref: str = "", limit: int = DEFAULT_PAGE, offset: int = 0,
+    status: str = "active", group_id: str = "", kind: str = "",
 ) -> dict[str, Any]:
     member, err = await _prove(rt, npub)
     if err is not None:
@@ -734,15 +851,16 @@ async def list_team_members_tool(
     wanted = str(status or "active").strip() or "active"
     if wanted not in ("active", "invited"):
         return _refuse("status must be active or invited.")
-    team, err = await _load_team(rt, team_ref)
+    team, err = await _team_in_scope(rt, member, team_ref=team_ref, group_id=group_id, kind=kind)
     if err is not None:
         return err
     assert team is not None
-    gate = await rt.require_group_role(member, team["group_id"])
-    if gate is not None:
-        parent_gate = await _manage_gate(rt, member, team, invite_roles_of(raw_policy(rt)))
-        if parent_gate is not None:
-            return gate
+    if not str(group_id or "").strip():
+        gate = await rt.require_group_role(member, team["group_id"])
+        if gate is not None:
+            parent_gate = await _manage_gate(rt, member, team, invite_roles_of(raw_policy(rt)))
+            if parent_gate is not None:
+                return gate
     if wanted == "invited":
         role_gate = await _manage_gate(rt, member, team, invite_roles_of(raw_policy(rt)))
         if role_gate is not None:
@@ -1179,16 +1297,28 @@ def register(
     @tool
     async def list_teams(
         npub: str = "", kind: str = "", limit: int = DEFAULT_PAGE, offset: int = 0,
+        owner_npub: str = "", group_id: str = "",
     ) -> dict[str, Any]:
         """List one page of teams you belong to. Free.
+
+        With no scope, this is the teams the caller belongs to. ``group_id``
+        lists the child teams of that team, with each team's kind and label,
+        when the caller is a member or the owner of the scope. ``owner_npub``
+        lists teams that owner owns: all of them for the owner, and only the
+        ones the caller belongs to for anyone else.
 
         Args:
             npub: Required. Your npub.
             kind: Optional. Only teams of this kind.
             limit: Page size, 1 to 100. Default 20.
             offset: How many teams to skip. Default 0.
+            owner_npub: Optional. The team owner whose teams to list.
+            group_id: Optional. The team whose child teams to list.
         """
-        return await list_teams_tool(rt, npub, kind=kind, limit=limit, offset=offset)
+        return await list_teams_tool(
+            rt, npub, kind=kind, limit=limit, offset=offset,
+            owner_npub=owner_npub, group_id=group_id,
+        )
 
     @tool
     async def list_my_team_invites(
@@ -1289,19 +1419,27 @@ def register(
     @tool
     async def list_team_members(
         npub: str = "", team_ref: str = "", limit: int = DEFAULT_PAGE, offset: int = 0,
-        status: str = "active",
+        status: str = "active", group_id: str = "", kind: str = "",
     ) -> dict[str, Any]:
         """List one page of a team's members. Free.
 
+        With no scope, the caller must belong to the team, or hold manage on
+        its parent. ``group_id`` names a scope: a member or the owner of that
+        team may list members of the scope itself or of one child team, named
+        by ``team_ref`` or by a unique ``kind``.
+
         Args:
             npub: Required. Your npub.
-            team_ref: Required. The team.
+            team_ref: The team. Required unless group_id and kind name one child team.
             limit: Page size, 1 to 100. Default 20.
             offset: How many members to skip. Default 0.
             status: ``active`` (default) or ``invited``.
+            group_id: Optional. The team whose scope authorizes the listing.
+            kind: Optional. With group_id, the child team's kind.
         """
         return await list_team_members_tool(
             rt, npub, team_ref, limit=limit, offset=offset, status=status,
+            group_id=group_id, kind=kind,
         )
 
     @tool
