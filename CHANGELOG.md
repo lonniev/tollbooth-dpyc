@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.154.0] — 2026-12-30
+
+### Added
+
+- `list_teams` and `list_team_members` take an optional `group_id` or, for `list_teams`, `owner_npub`. With no scope they still list the teams the caller belongs to. A group scope lists that team's child teams, with kind and label, and can list a child team's members by kind. Only a member or the owner of the scope can list it.
+
 ## [0.153.0] — 2026-12-29
 
 ### Added
