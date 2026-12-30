@@ -105,6 +105,87 @@ async def _seed(rt, gid, npub, owner, role):
 
 
 @pytest.mark.asyncio
+async def test_list_teams_without_a_scope_still_lists_teams_the_caller_belongs_to(setup):
+    """Omitting the scope keeps the original listing: teams this npub belongs to."""
+    rt, _, owner, steward, staff = setup
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    await _hold(rt, staff)
+    tools = _register(rt)
+    mine = await tools["create_team"](npub=owner, name="North", kind="crew")
+    other = await tools["create_team"](npub=steward, name="South", kind="family")
+    assert mine["success"] and other["success"]
+    await _seed(rt, mine["team_id"], staff, owner, "staff")
+
+    listed = await tools["list_teams"](npub=staff)
+    assert listed["success"]
+    assert listed["npub"] == staff
+    assert listed["total"] == 1
+    assert listed["limit"] == 20
+    assert listed["offset"] == 0
+    assert [row["team_id"] for row in listed["teams"]] == [mine["team_id"]]
+    assert listed["teams"][0]["kind"] == "crew"
+    assert "kind_label" in listed["teams"][0]
+    assert other["team_id"] not in {row["team_id"] for row in listed["teams"]}
+
+    members = await tools["list_team_members"](npub=staff, team_ref=mine["team_ref"])
+    assert members["success"]
+    assert members["team_id"] == mine["team_id"]
+    assert members["status"] == "active"
+    assert {row["member_npub"] for row in members["members"]} == {owner, staff}
+
+
+@pytest.mark.asyncio
+async def test_list_teams_by_group_scope_returns_labeled_children_to_members_and_the_owner(setup):
+    rt, _, owner, steward, staff = setup
+    outsider = _npub()
+    await _hold(rt, owner)
+    await _hold(rt, steward)
+    await _hold(rt, staff)
+    await _hold(rt, outsider)
+    tools = _register(rt)
+    scope = await tools["create_team"](npub=owner, name="North", kind="crew")
+    child = await tools["create_team"](
+        npub=owner, name="North crew", kind="crew", parent_team_ref=scope["team_ref"],
+    )
+    assert scope["success"] and child["success"]
+    await _seed(rt, scope["team_id"], staff, owner, "staff")
+
+    listed = await tools["list_teams"](npub=staff, group_id=scope["team_id"])
+    assert listed["success"]
+    assert listed["group_id"] == scope["team_id"]
+    assert listed["total"] == 1
+    row = listed["teams"][0]
+    assert row["team_id"] == child["team_id"]
+    assert row["kind"] == "crew"
+    assert row["kind_label"] == "Crew"
+    assert row["member_count"] == 1
+    assert row["parent_team_ref"] == scope["team_ref"]
+
+    owned = await tools["list_teams"](npub=owner, group_id=scope["team_id"], kind="crew")
+    assert owned["success"] and owned["total"] == 1
+
+    refused = await tools["list_teams"](npub=outsider, group_id=scope["team_id"])
+    assert refused["success"] is False
+
+    members = await tools["list_team_members"](npub=staff, group_id=scope["team_id"], kind="crew")
+    assert members["success"]
+    assert members["team_id"] == child["team_id"]
+    assert {item["member_npub"] for item in members["members"]} == {owner}
+
+    blocked = await tools["list_team_members"](npub=outsider, group_id=scope["team_id"], kind="crew")
+    assert blocked["success"] is False
+
+    by_owner = await tools["list_teams"](npub=owner, owner_npub=owner, kind="crew")
+    assert by_owner["success"]
+    assert {item["team_id"] for item in by_owner["teams"]} == {scope["team_id"], child["team_id"]}
+
+    visible = await tools["list_teams"](npub=staff, owner_npub=owner)
+    assert visible["success"]
+    assert {item["team_id"] for item in visible["teams"]} == {scope["team_id"]}
+
+
+@pytest.mark.asyncio
 async def test_team_tools_register_beside_group_aliases(setup):
     rt, _, owner, _, _ = setup
     await _hold(rt, owner)

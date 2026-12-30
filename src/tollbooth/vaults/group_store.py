@@ -142,6 +142,35 @@ class GroupStore:
         )
         return self._group_row(rows[0]) if rows else None
 
+    async def list_children(
+        self, parent_id: str, *, limit: int = DEFAULT_PAGE, offset: int = 0, kind: str = "",
+    ) -> dict[str, Any]:
+        """One page of teams whose parent is *parent_id*."""
+        size, skip = page_bounds(limit, offset)
+        kind_clean = str(kind or "")
+        if kind_clean:
+            counted = await self._rows(
+                f"SELECT COUNT(*) AS n FROM {self._t('groups')} WHERE parent_id = $1 AND kind = $2",
+                [parent_id, kind_clean],
+            )
+            rows = await self._rows(
+                f"SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM {self._t('groups')} "
+                "WHERE parent_id = $1 AND kind = $2 ORDER BY created_at, group_id LIMIT $3 OFFSET $4",
+                [parent_id, kind_clean, size, skip],
+            )
+        else:
+            counted = await self._rows(
+                f"SELECT COUNT(*) AS n FROM {self._t('groups')} WHERE parent_id = $1",
+                [parent_id],
+            )
+            rows = await self._rows(
+                f"SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM {self._t('groups')} "
+                "WHERE parent_id = $1 ORDER BY created_at, group_id LIMIT $2 OFFSET $3",
+                [parent_id, size, skip],
+            )
+        total = int(counted[0]["n"]) if counted else 0
+        return {"groups": [self._group_row(r) for r in rows], "total": total, "limit": size, "offset": skip}
+
     async def list_owned(self, owner_npub: str) -> list[dict[str, Any]]:
         rows = await self._rows(
             f"SELECT group_id, owner_npub, kind, data_enc, created_at, parent_id FROM {self._t('groups')} "

@@ -79,6 +79,15 @@ class MemoryGroupStore:
         row = self.groups.get(group_id)
         return dict(row) if row else None
 
+    async def list_children(self, parent_id, *, limit=20, offset=0, kind=""):
+        size, skip = page_bounds(limit, offset)
+        rows = [
+            dict(g) for g in self.groups.values()
+            if (g.get("parent_id") or "") == parent_id and (not kind or g.get("kind") == kind)
+        ]
+        rows.sort(key=lambda r: (r["created_at"], r["group_id"]))
+        return {"groups": rows[skip: skip + size], "total": len(rows), "limit": size, "offset": skip}
+
     async def list_owned(self, owner_npub):
         rows = [dict(g) for g in self.groups.values() if g["owner_npub"] == owner_npub]
         rows.sort(key=lambda r: (r["created_at"], r["group_id"]))
