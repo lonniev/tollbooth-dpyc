@@ -377,7 +377,7 @@ async def _hold(rt, npub):
 async def test_group_tools_stay_off_without_a_policy():
     rt, _ = _runtime_with_exchange(FakeExchange(candidates=[]))
     tools = _register(rt)
-    assert "create_group" not in tools
+    assert "create_team" not in tools
     assert "request_peer_grant" in tools
 
 
@@ -387,9 +387,9 @@ async def test_owner_creates_invites_and_member_accepts(setup):
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    created = await tools["create_group"](npub=owner, name="Lower Meadow", kind="family_office")
+    created = await tools["create_team"](npub=owner, name="Lower Meadow", kind="family_office")
     assert created["success"]
-    gid = created["group"]["group_id"]
+    gid = created["team_id"]
     assert created["your_roles"] == ["principal"]
 
     await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
@@ -398,7 +398,7 @@ async def test_owner_creates_invites_and_member_accepts(setup):
         "_plaintext": _delimited(confirm="ok", nonce=NONCE),
     }])
     rt._courier.__dict__["_exchange"] = ex
-    accepted = await tools["accept_group_invite"](npub=steward, group_id=gid, nonce=NONCE)
+    accepted = await tools["accept_team_invite"](npub=steward, team_ref=gid, nonce=NONCE)
     assert accepted["success"], accepted
     assert accepted["role"] == "steward"
     assert accepted["your_roles"] == ["steward"]
@@ -410,11 +410,11 @@ async def test_owner_creates_invites_and_member_accepts(setup):
     )
     assert claims["origin"] == "invite"
 
-    listed = await tools["list_groups"](npub=steward, limit=20, offset=0)
+    listed = await tools["list_teams"](npub=steward, limit=20, offset=0)
     assert listed["success"] and listed["total"] == 1
-    assert listed["groups"][0]["your_roles"] == ["steward"]
+    assert listed["teams"][0]["your_roles"] == ["steward"]
 
-    members = await tools["list_group_members"](npub=steward, group_id=gid)
+    members = await tools["list_team_members"](npub=steward, team_ref=gid)
     assert members["success"] and members["total"] == 2
     assert members["your_roles"] == ["steward"]
     assert all(m["your_roles"] == ["steward"] for m in members["members"])
@@ -425,16 +425,16 @@ async def test_invite_goes_through_send_approval(setup):
     rt, _, owner, steward, _ = setup
     await _hold(rt, owner)
     tools = _register(rt)
-    created = await tools["create_group"](npub=owner, name="Office")
-    gid = created["group"]["group_id"]
+    created = await tools["create_team"](npub=owner, name="Office")
+    gid = created["team_id"]
     courier = MagicMock()
     courier._exchange = FakeExchange(candidates=[])
     rt.courier = AsyncMock(return_value=courier)  # type: ignore[method-assign]
     with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
         "success": True, "nonce": NONCE,
     })) as sent:
-        r = await tools["invite_group_member"](
-            npub=owner, group_id=gid, member_npub=steward, role="steward",
+        r = await tools["invite_team_member"](
+            npub=owner, team_ref=gid, member_npub=steward, role="steward",
         )
     assert r["success"] and r["nonce"] == NONCE
     kw = sent.await_args.kwargs
@@ -453,7 +453,7 @@ async def test_advisor_cannot_invite_and_staff_cannot_remove(setup):
     await _hold(rt, advisor)
     await _hold(rt, staff)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
     # Seed active memberships without the courier.
     for npub, role in ((advisor, "advisor"), (staff, "staff")):
         await rt.groups.put_invite(gid, npub, role=role, invited_by=owner, expires_at=int(time.time()) + 60)
@@ -464,11 +464,11 @@ async def test_advisor_cannot_invite_and_staff_cannot_remove(setup):
         await rt.groups.activate(
             gid, npub, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
         )
-    refused = await tools["invite_group_member"](
-        npub=advisor, group_id=gid, member_npub=_npub(), role="staff",
+    refused = await tools["invite_team_member"](
+        npub=advisor, team_ref=gid, member_npub=_npub(), role="staff",
     )
     assert refused["success"] is False
-    refused_remove = await tools["remove_group_member"](npub=staff, group_id=gid, member_npub=advisor)
+    refused_remove = await tools["remove_team_member"](npub=staff, team_ref=gid, member_npub=advisor)
     assert refused_remove["success"] is False
 
 
@@ -478,7 +478,7 @@ async def test_require_group_role_and_your_roles(setup):
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
     await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
     grant = sign_group_membership(
         steward, owner, rt._nsec, group_id=gid, role="steward", origin="invite",
@@ -502,9 +502,9 @@ async def test_a_peer_grant_does_not_pass_the_group_gate(setup):
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    created = await tools["create_group"](npub=owner, name="Office")
+    created = await tools["create_team"](npub=owner, name="Office")
     assert created["success"], created
-    gid = created["group"]["group_id"]
+    gid = created["team_id"]
     await rt.peers.put(owner, steward, _peer_envelope(rt._nsec, owner, steward), 2**40)
     assert await rt.require_caller_or_peer(owner) is None
     gate = await rt.require_group_role(steward, gid)
@@ -514,11 +514,11 @@ async def test_a_peer_grant_does_not_pass_the_group_gate(setup):
 @pytest.mark.asyncio
 async def test_create_owned_group_keeps_a_chosen_id(setup):
     rt, _, owner, _, _ = setup
-    from tollbooth.tools.groups import create_owned_group
-    created = await create_owned_group(rt, owner, "Ashcombe", "family_office", group_id="off_ashcombe")
+    from tollbooth.tools.teams import create_owned_team
+    created = await create_owned_team(rt, owner, "Ashcombe", "family_office", group_id="off_ashcombe")
     assert created["group_id"] == "off_ashcombe"
     assert created["owner_npub"] == owner
-    again = await create_owned_group(rt, owner, "Ashcombe", group_id="off_ashcombe")
+    again = await create_owned_team(rt, owner, "Ashcombe", group_id="off_ashcombe")
     assert again["group_id"] == "off_ashcombe"
     member = await rt.groups.get_member("off_ashcombe", owner)
     assert member is not None and member["role"] == "principal" and member["status"] == "active"
@@ -530,16 +530,16 @@ async def test_list_my_group_invites_pages(setup):
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    first = (await tools["create_group"](npub=owner, name="One"))["group"]["group_id"]
-    second = (await tools["create_group"](npub=owner, name="Two"))["group"]["group_id"]
+    first = (await tools["create_team"](npub=owner, name="One"))["team_id"]
+    second = (await tools["create_team"](npub=owner, name="Two"))["team_id"]
     await rt.groups.put_invite(first, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
     await rt.groups.put_invite(second, steward, role="staff", invited_by=owner, expires_at=int(time.time()) + 60)
-    page = await tools["list_my_group_invites"](npub=steward, limit=1, offset=0)
+    page = await tools["list_my_team_invites"](npub=steward, limit=1, offset=0)
     assert page["success"] and page["total"] == 2 and len(page["invites"]) == 1
-    rest = await tools["list_my_group_invites"](npub=steward, limit=1, offset=1)
+    rest = await tools["list_my_team_invites"](npub=steward, limit=1, offset=1)
     assert rest["success"] and len(rest["invites"]) == 1
     assert {page["invites"][0]["group_id"], rest["invites"][0]["group_id"]} == {first, second}
-    empty = await tools["list_my_group_invites"](npub=staff, limit=20, offset=0)
+    empty = await tools["list_my_team_invites"](npub=staff, limit=20, offset=0)
     assert empty["success"] is False
 
 
@@ -549,13 +549,13 @@ async def test_list_groups_paginates(setup):
     await _hold(rt, owner)
     tools = _register(rt)
     for i in range(3):
-        r = await tools["create_group"](npub=owner, name=f"Office {i}")
+        r = await tools["create_team"](npub=owner, name=f"Office {i}")
         assert r["success"]
-    page = await tools["list_groups"](npub=owner, limit=2, offset=0)
-    assert page["success"] and page["total"] == 3 and len(page["groups"]) == 2
-    rest = await tools["list_groups"](npub=owner, limit=2, offset=2)
-    assert len(rest["groups"]) == 1
-    bad = await tools["list_groups"](npub=owner, limit=0, offset=0)
+    page = await tools["list_teams"](npub=owner, limit=2, offset=0)
+    assert page["success"] and page["total"] == 3 and len(page["teams"]) == 2
+    rest = await tools["list_teams"](npub=owner, limit=2, offset=2)
+    assert len(rest["teams"]) == 1
+    bad = await tools["list_teams"](npub=owner, limit=0, offset=0)
     assert bad["success"] is False
 
 
@@ -565,12 +565,12 @@ async def test_leave_decline_and_owner_cannot_leave(setup):
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
-    owner_leave = await tools["leave_group"](npub=owner, group_id=gid)
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
+    owner_leave = await tools["leave_team"](npub=owner, team_ref=gid)
     assert owner_leave["success"] is False
 
     await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
-    declined = await tools["decline_group_invite"](npub=steward, group_id=gid)
+    declined = await tools["decline_team_invite"](npub=steward, team_ref=gid)
     assert declined["success"] and declined["declined"]
 
     await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
@@ -581,7 +581,7 @@ async def test_leave_decline_and_owner_cannot_leave(setup):
     await rt.groups.activate(
         gid, steward, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
     )
-    left = await tools["leave_group"](npub=steward, group_id=gid)
+    left = await tools["leave_team"](npub=steward, team_ref=gid)
     assert left["success"] and left["left"]
     assert await rt.groups.get_member(gid, steward) is None
 
@@ -591,7 +591,7 @@ async def test_holder_remove_needs_step_up_direct_nostr_does_not(setup):
     rt, _, owner, steward, _ = setup
     await _hold(rt, owner)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
     await rt.groups.put_invite(gid, steward, role="staff", invited_by=owner, expires_at=int(time.time()) + 60)
     grant = sign_group_membership(
         steward, owner, rt._nsec, group_id=gid, role="staff", origin="invite",
@@ -607,13 +607,13 @@ async def test_holder_remove_needs_step_up_direct_nostr_does_not(setup):
         "success": True, "nonce": "step-1", "courier_url": "https://courier.example/#exp=1",
         "answerable_until": int(time.time()) + 60,
     })):
-        pending = await tools["remove_group_member"](npub=owner, group_id=gid, member_npub=steward)
+        pending = await tools["remove_team_member"](npub=owner, team_ref=gid, member_npub=steward)
     assert pending["status"] == "step_up_required"
     assert await rt.groups.get_member(gid, steward) is not None
 
     with patch("tollbooth.holder_auth.signed_npub", return_value=owner), \
             patch("tollbooth.holder_auth.current_holder", return_value=None):
-        gone = await tools["remove_group_member"](npub=owner, group_id=gid, member_npub=steward)
+        gone = await tools["remove_team_member"](npub=owner, team_ref=gid, member_npub=steward)
     assert gone["success"] and gone["removed"]
 
 
@@ -833,55 +833,29 @@ async def test_get_group_and_dissolve(setup):
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
-    got = await tools["get_group"](npub=owner, group_id=gid)
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
+    got = await tools["get_team"](npub=owner, team_ref=gid)
     assert got["success"] and got["your_roles"] == ["principal"]
-    outsider = await tools["get_group"](npub=steward, group_id=gid)
+    outsider = await tools["get_team"](npub=steward, team_ref=gid)
     assert outsider["success"] is False
     with patch("tollbooth.holder_auth.signed_npub", return_value=owner), \
             patch("tollbooth.holder_auth.current_holder", return_value=None):
-        gone = await tools["dissolve_group"](npub=owner, group_id=gid)
+        gone = await tools["dissolve_team"](npub=owner, team_ref=gid)
     assert gone["success"] and gone["dissolved"]
     assert await rt.groups.get(gid) is None
 
 
-# FolioSteward production contract. The frontend calls these names and
-# arguments; a later rename must keep them working as aliases.
-FOLIO_GROUP_TOOLS = (
-    "create_group",
-    "list_groups",
-    "list_my_group_invites",
-    "get_group",
-    "invite_group_member",
-    "accept_group_invite",
-    "decline_group_invite",
-    "leave_group",
-    "remove_group_member",
-    "list_group_members",
-    "dissolve_group",
-)
-
-
 @pytest.mark.asyncio
-async def test_folio_frontend_group_tool_names_stay_registered(setup):
-    rt, _, owner, _, _ = setup
-    await _hold(rt, owner)
-    tools = _register(rt)
-    for name in FOLIO_GROUP_TOOLS:
-        assert name in tools, name
-
-
-@pytest.mark.asyncio
-async def test_folio_invite_and_list_members_keep_group_id_and_member_npub(setup):
-    """FolioSteward frontend/src/lib/mcp.ts calls these two tools by name."""
+async def test_a_bare_team_id_works_as_the_team_ref_for_invites_and_members(setup):
+    """FolioSteward passes its office id as team_ref."""
     rt, _, owner, steward, _ = setup
     await _hold(rt, owner)
     await _hold(rt, steward)
     tools = _register(rt)
-    created = await tools["create_group"](npub=owner, name="Lower Meadow", kind="family_office")
+    created = await tools["create_team"](npub=owner, name="Lower Meadow", kind="family_office")
     assert created["success"]
-    gid = created["group"]["group_id"]
-    assert created["group"]["kind"] == "family_office"
+    gid = created["team_id"]
+    assert created["team"]["kind"] == "family_office"
     assert created["your_roles"] == ["principal"]
 
     courier = MagicMock()
@@ -890,18 +864,18 @@ async def test_folio_invite_and_list_members_keep_group_id_and_member_npub(setup
     with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
         "success": True, "nonce": NONCE,
     })):
-        invited = await tools["invite_group_member"](
-            npub=owner, group_id=gid, member_npub=steward, role="steward",
+        invited = await tools["invite_team_member"](
+            npub=owner, team_ref=gid, member_npub=steward, role="steward",
         )
     assert invited["success"] and invited["nonce"] == NONCE
     pending = await rt.groups.get_member(gid, steward)
     assert pending is not None and pending["status"] == "invited" and pending["role"] == "steward"
 
-    listed_invited = await tools["list_group_members"](
-        npub=owner, group_id=gid, status="invited", limit=20, offset=0,
+    listed_invited = await tools["list_team_members"](
+        npub=owner, team_ref=gid, status="invited", limit=20, offset=0,
     )
     assert listed_invited["success"]
-    assert listed_invited["group_id"] == gid
+    assert listed_invited["team_id"] == gid
     assert listed_invited["members"][0]["member_npub"] == steward
     assert listed_invited["your_roles"] == ["principal"]
 
@@ -913,14 +887,14 @@ async def test_folio_invite_and_list_members_keep_group_id_and_member_npub(setup
     await rt.groups.activate(
         gid, steward, envelope=json.dumps({"grant": json.loads(grant)}), expires_at=2**40,
     )
-    listed = await tools["list_group_members"](npub=owner, group_id=gid, status="active", limit=20, offset=0)
-    assert listed["success"] and listed["group_id"] == gid and listed["total"] == 2
+    listed = await tools["list_team_members"](npub=owner, team_ref=gid, status="active", limit=20, offset=0)
+    assert listed["success"] and listed["team_id"] == gid and listed["total"] == 2
     assert {m["member_npub"] for m in listed["members"]} == {owner, steward}
     assert all("member_npub" in m and "role" in m and "status" in m for m in listed["members"])
 
-    got = await tools["get_group"](npub=steward, group_id=gid)
-    assert got["success"] and got["group"]["group_id"] == gid
-    accepted_shape = await tools["accept_group_invite"](npub=steward, group_id=gid, nonce=NONCE)
+    got = await tools["get_team"](npub=steward, team_ref=gid)
+    assert got["success"] and got["team"]["team_id"] == gid
+    accepted_shape = await tools["accept_team_invite"](npub=steward, team_ref=gid, nonce=NONCE)
     # Already a member: invite is no longer open. The argument names still bind.
     assert accepted_shape["success"] is False
 
@@ -931,8 +905,8 @@ async def test_default_membership_lasts_until_removed_ten_year_envelope(setup):
     await _hold(rt, owner)
     tools = _register(rt)
     before = int(time.time())
-    created = await tools["create_group"](npub=owner, name="Office")
-    gid = created["group"]["group_id"]
+    created = await tools["create_team"](npub=owner, name="Office")
+    gid = created["team_id"]
     row = await rt.groups.get_member(gid, owner)
     assert row is not None
     # Until-removed is stored as a far NIP-40 expiration, not a short grant TTL.
@@ -950,7 +924,7 @@ async def test_owner_forget_dissolves_only_when_sole_member(setup):
     rt, _, owner, steward, _ = setup
     await _hold(rt, owner)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
     await rt.groups.put_invite(gid, steward, role="steward", invited_by=owner, expires_at=int(time.time()) + 60)
     grant = sign_group_membership(
         steward, owner, rt._nsec, group_id=gid, role="steward", origin="invite",
@@ -962,7 +936,7 @@ async def test_owner_forget_dissolves_only_when_sole_member(setup):
     await rt.groups.drop_npub(owner)
     assert await rt.groups.get(gid) is not None
     assert await rt.groups.get_member(gid, steward) is not None
-    sole = (await tools["create_group"](npub=owner, name="Alone"))["group"]["group_id"]
+    sole = (await tools["create_team"](npub=owner, name="Alone"))["team_id"]
     await rt.groups.drop_npub(owner)
     assert await rt.groups.get(sole) is None
 
@@ -974,7 +948,7 @@ async def test_group_policy_invite_and_remove_roles_still_gate(setup):
     await _hold(rt, steward)
     await _hold(rt, staff)
     tools = _register(rt)
-    gid = (await tools["create_group"](npub=owner, name="Office"))["group"]["group_id"]
+    gid = (await tools["create_team"](npub=owner, name="Office"))["team_id"]
     for npub, role in ((steward, "steward"), (staff, "staff")):
         await rt.groups.put_invite(gid, npub, role=role, invited_by=owner, expires_at=int(time.time()) + 60)
         grant = sign_group_membership(
@@ -990,11 +964,11 @@ async def test_group_policy_invite_and_remove_roles_still_gate(setup):
     with patch("tollbooth.tools.teams.send_approval_request", AsyncMock(return_value={
         "success": True, "nonce": NONCE,
     })):
-        invited = await tools["invite_group_member"](
-            npub=steward, group_id=gid, member_npub=_npub(), role="staff",
+        invited = await tools["invite_team_member"](
+            npub=steward, team_ref=gid, member_npub=_npub(), role="staff",
         )
     assert invited["success"]
-    refused = await tools["invite_group_member"](
-        npub=staff, group_id=gid, member_npub=_npub(), role="advisor",
+    refused = await tools["invite_team_member"](
+        npub=staff, team_ref=gid, member_npub=_npub(), role="advisor",
     )
     assert refused["success"] is False

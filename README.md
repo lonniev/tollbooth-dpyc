@@ -278,9 +278,6 @@ and hold one of the operator's role names. Each role maps onto `manage`,
 `require_group_role` still gates a team's records; responses can carry
 `your_roles`. Paying for a member stays on the peer-grant tools above.
 
-The previous `*_group_*` names and `group_id` stay as aliases for one
-release.
-
 | Tool | Cost | Purpose |
 |------|------|---------|
 | `create_team` | Free | Create a team the caller owns |

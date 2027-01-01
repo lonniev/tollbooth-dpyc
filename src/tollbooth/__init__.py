@@ -67,7 +67,6 @@ from tollbooth.shortlinks import create_shortlink
 from tollbooth.slug_tools import make_slug_tool
 from tollbooth.teams import DEFAULT_TEAM_POLICY, TeamPolicy
 from tollbooth.tool_identity import (
-    GROUP_IDENTITIES,
     STANDARD_IDENTITIES,
     TEAM_IDENTITIES,
     ToolIdentity,
@@ -311,7 +310,6 @@ __all__ = [
     # Credential Card
     "DEFAULT_REGISTRY_URL",
     "DEFAULT_TEAM_POLICY",
-    "GROUP_IDENTITIES",
     "GROUP_MEMBERSHIP_LABEL",
     "GROUP_MEMBERSHIP_TAG",
     "IDENTITY_CREDENTIAL_KIND",

@@ -186,13 +186,13 @@ async def test_list_teams_by_group_scope_returns_labeled_children_to_members_and
 
 
 @pytest.mark.asyncio
-async def test_team_tools_register_beside_group_aliases(setup):
+async def test_team_tools_register_and_the_group_aliases_are_gone(setup):
     rt, _, owner, _, _ = setup
     await _hold(rt, owner)
     tools = _register(rt)
-    for name in ("create_team", "invite_team_member", "list_team_members", "transfer_team",
-                 "create_group", "invite_group_member", "list_group_members"):
+    for name in ("create_team", "invite_team_member", "list_team_members", "transfer_team"):
         assert name in tools, name
+    assert not [name for name in tools if "group" in name]
     created = await tools["create_team"](npub=owner, name="North", kind="crew")
     assert created["success"]
     assert created["team_ref"] == f"{created['team_id']}@{rt.operator_npub()}"
