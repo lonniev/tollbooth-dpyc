@@ -8,9 +8,9 @@ from fastmcp import FastMCP
 from tollbooth.runtime import OperatorRuntime, register_standard_tools
 
 
-def _instructions(monkeypatch, **rt_kwargs) -> str:
+def _instructions(monkeypatch, words: str = "Good Earth.", **rt_kwargs) -> str:
     monkeypatch.delenv("NEON_DATABASE_URL", raising=False)
-    mcp = FastMCP("connecting-test", instructions="Good Earth.")
+    mcp = FastMCP("connecting-test", instructions=words)
     rt = OperatorRuntime(nsec_env_var="__UNUSED__", **rt_kwargs)
     register_standard_tools(mcp, "goodearth", rt)
     return mcp.instructions or ""
@@ -36,6 +36,21 @@ def test_a_holder_service_says_how_to_connect(monkeypatch):
     assert "goodearth_held_identities" in text
     # After the operator's own words, before the troubleshooting.
     assert text.index("Good Earth.") < text.index("## Connecting") < text.index("## Troubleshooting")
+
+
+def test_connecting_follows_the_opening_so_a_client_that_cuts_the_text_keeps_it(monkeypatch):
+    words = "Good Earth.\n\n## Scope\nPlots.\n\n## Pricing\nFares."
+    text = _instructions(monkeypatch, words, holder_auth_url="https://op.example")
+    order = ["Good Earth.", "## Connecting", "## Scope\nPlots.", "## Pricing\nFares.", "## Troubleshooting"]
+    at = [text.index(part) for part in order]
+    assert at == sorted(at)
+    assert all(text.count(part) == 1 for part in order)
+    assert "\n\n\n" not in text
+
+
+def test_an_operators_own_words_are_untouched_without_holders(monkeypatch):
+    words = "Good Earth.\n\n## Scope\nPlots."
+    assert _instructions(monkeypatch, words).startswith(words + "\n\n## Troubleshooting")
 
 
 def test_a_service_without_holders_says_nothing_it_does_not_do(monkeypatch):

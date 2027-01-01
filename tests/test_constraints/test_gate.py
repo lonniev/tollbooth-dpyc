@@ -162,7 +162,7 @@ def _redemption(coupon_id: str, *, discount_percent: float = 50.0) -> CouponRede
         name="TEST",
         discount_percent=discount_percent,
         valid_from=datetime(2026, 1, 1, tzinfo=UTC),
-        valid_until=datetime(2027, 1, 1, tzinfo=UTC),
+        valid_until=datetime(2100, 1, 1, tzinfo=UTC),
         uses_per_patron=10,
         total_uses=None,
         times_redeemed=0,
