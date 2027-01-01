@@ -46,9 +46,11 @@ consumer can keep its existing private-helper call sites during the cutover.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,13 @@ class NeonPersistence:
 
         self._vault: Any | None = None
         self._schema_done = False
+        self._schema_attempts = 0
+        self._schema_lock = asyncio.Lock()
+        # True only inside the domain DDL callable, so a statement it sends
+        # through ``execute`` does not wait on the lock its own caller holds.
+        self._in_schema: ContextVar[bool] = ContextVar(
+            "neon_persistence_in_schema", default=False
+        )
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -98,9 +107,11 @@ class NeonPersistence:
         """Return the operator's NeonVault, applying domain schema once.
 
         Cached for the process lifetime of this helper. Concurrent first
-        callers each race the factory; the first assignment wins and later
-        assignments are benign (the factory is expected to return the same
-        runtime-owned vault). Schema prep is single-shot with retry-on-failure.
+        callers each call the factory, which is expected to return the same
+        runtime-owned vault. They then share one run of the domain DDL: nobody
+        gets the vault back while that DDL is still running, so a first query
+        cannot reach a table that does not exist yet. If the DDL fails, the
+        callers that waited on it get the vault anyway and the next call retries.
         """
         if self._vault is None:
             vault = await self._get_vault_factory()
@@ -112,19 +123,34 @@ class NeonPersistence:
         else:
             vault = self._vault
 
-        if not self._schema_done and self._ensure_domain_schema_fn is not None:
-            # Mark done before the call so a schema statement that itself goes
-            # through execute cannot recurse forever; clear on failure so the
-            # next call retries (operator pattern).
-            self._schema_done = True
+        if (
+            self._ensure_domain_schema_fn is not None
+            and not self._schema_done
+            and not self._in_schema.get()
+        ):
+            await self._ensure_schema_once(vault, self._ensure_domain_schema_fn)
+
+        return vault
+
+    async def _ensure_schema_once(
+        self, vault: Any, ensure: EnsureDomainSchema
+    ) -> None:
+        """Run the domain DDL, or wait for the run already in progress."""
+        attempts_seen = self._schema_attempts
+        async with self._schema_lock:
+            if self._schema_done or self._schema_attempts != attempts_seen:
+                return  # another caller's run finished while this one waited
+            token = self._in_schema.set(True)
             try:
-                await self._ensure_domain_schema_fn(vault)
+                await ensure(vault)
+                self._schema_done = True
                 logger.info("Domain schema ensured")
             except Exception as exc:  # noqa: BLE001
                 logger.error("Domain schema init failed: %s", exc)
-                self._schema_done = False
-
-        return vault
+            finally:
+                self._in_schema.reset(token)
+            # Not reached when this caller is cancelled: a waiter then runs it.
+            self._schema_attempts += 1
 
     # -- qualify ---------------------------------------------------------------
 

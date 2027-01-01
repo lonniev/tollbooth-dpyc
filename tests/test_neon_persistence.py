@@ -7,6 +7,7 @@ expected to import instead of reimplementing ``_get_vault`` / ``_qualify`` /
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -89,6 +90,88 @@ class TestGetVault:
 
         await db.get_vault()
         assert attempts["n"] == 2
+
+    @pytest.mark.asyncio
+    async def test_concurrent_first_callers_wait_for_the_schema(
+        self, obtain, vault: _FakeVault
+    ) -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+        runs = 0
+
+        async def ensure(v: Any) -> None:
+            nonlocal runs
+            runs += 1
+            started.set()
+            await release.wait()
+
+        db = NeonPersistence(get_vault=obtain, ensure_domain_schema=ensure)
+        first = asyncio.create_task(db.fetch("SELECT 1"))
+        await started.wait()
+        second = asyncio.create_task(db.fetch("SELECT 2"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        # The tables do not exist yet, so no query may have been sent.
+        vault._execute.assert_not_awaited()
+
+        release.set()
+        await asyncio.gather(first, second)
+        assert vault._execute.await_count == 2
+        assert runs == 1
+
+    @pytest.mark.asyncio
+    async def test_waiters_share_one_failed_attempt(
+        self, obtain, vault: _FakeVault
+    ) -> None:
+        runs = 0
+
+        async def ensure(v: Any) -> None:
+            nonlocal runs
+            runs += 1
+            await asyncio.sleep(0)
+            raise RuntimeError("DDL boom")
+
+        db = NeonPersistence(get_vault=obtain, ensure_domain_schema=ensure)
+        got = await asyncio.gather(*(db.get_vault() for _ in range(3)))
+        assert got == [vault] * 3
+        assert runs == 1
+        await db.get_vault()
+        assert runs == 2
+
+    @pytest.mark.asyncio
+    async def test_cancelled_schema_run_is_retried(
+        self, obtain, vault: _FakeVault
+    ) -> None:
+        started = asyncio.Event()
+        runs = 0
+
+        async def ensure(v: Any) -> None:
+            nonlocal runs
+            runs += 1
+            if runs == 1:
+                started.set()
+                await asyncio.Event().wait()
+
+        db = NeonPersistence(get_vault=obtain, ensure_domain_schema=ensure)
+        first = asyncio.create_task(db.get_vault())
+        await started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await db.get_vault() is vault
+        assert runs == 2
+
+    @pytest.mark.asyncio
+    async def test_schema_may_use_execute(self, obtain, vault: _FakeVault) -> None:
+        async def ensure(v: Any) -> None:
+            await db.execute("CREATE TABLE IF NOT EXISTS posts (id INT)")
+
+        db = NeonPersistence(
+            get_vault=obtain, ensure_domain_schema=ensure, domain_tables=("posts",)
+        )
+        await asyncio.wait_for(db.get_vault(), timeout=5)
+        vault._execute.assert_awaited_once_with(
+            "CREATE TABLE IF NOT EXISTS op_posts (id INT)", []
+        )
 
     @pytest.mark.asyncio
     async def test_underscore_get_vault_alias(self, obtain, vault: _FakeVault) -> None:
