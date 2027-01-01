@@ -1,8 +1,10 @@
-"""The DPYC text every operator's MCP instructions end with.
+"""The DPYC text every operator's MCP instructions carry.
 
-``register_standard_tools`` appends it once, after the operator's own words: a
-"Connecting" section for a holder-auth service, then the troubleshooting and
-Secure Courier guidance every agent should read before acting on a failure.
+``register_standard_tools`` adds it once. For a holder-auth service a
+"Connecting" section follows the operator's opening words, because some clients
+cut long instructions short and every paid tool's ``npub`` refers to it. The
+troubleshooting and Secure Courier guidance, which an agent needs only after a
+failure, comes last.
 """
 
 from __future__ import annotations
@@ -88,9 +90,15 @@ def _connecting_guidance(slug: str) -> str:
     )
 
 
+def _after_opening(text: str, section: str) -> str:
+    """``text`` with ``section`` set before its first ``##`` heading, or at its end when it has none."""
+    opening, heading, rest = text.partition("\n## ")
+    return opening.rstrip() + section + (f"\n\n## {rest}" if heading else "")
+
+
 def append_agent_guidance(mcp: Any, slug: str, *, holder_auth: bool) -> None:
-    """Append the Connecting section (holder-auth services only) and the DPYC
-    agent guidance to ``mcp``'s instructions."""
+    """Put the Connecting section (holder-auth services only) after the opening
+    of ``mcp``'s instructions, and the DPYC agent guidance at their end."""
     # How to connect, for a client that speaks raw HTTP rather than an MCP
     # client with OAuth built in: every step is in the standard metadata, but
     # an agent reading only the instructions should not have to find each by
@@ -100,7 +108,9 @@ def append_agent_guidance(mcp: Any, slug: str, *, holder_auth: bool) -> None:
     # FastMCP exposes instructions as a read-only property backed by
     # _mcp_server.instructions. Write through the internal server object.
     try:
-        current = mcp.instructions or ""
-        mcp._mcp_server.instructions = current + connecting + _DPYC_AGENT_GUIDANCE
+        current = str(mcp.instructions or "")
+        if connecting:
+            current = _after_opening(current, connecting)
+        mcp._mcp_server.instructions = current + _DPYC_AGENT_GUIDANCE
     except AttributeError:
         logger.debug("Could not append DPYC agent guidance to MCP instructions")

@@ -983,7 +983,7 @@ class OperatorRuntime:
             kind="approval",
         )
         # Built-in template for a group invite: the invitee accepts a role
-        # in a group (tools/groups.py).
+        # in a group (tools/teams.py).
         templates["group_invite"] = CredentialTemplate(
             service="group_invite",
             version=1,
@@ -1121,13 +1121,13 @@ class OperatorRuntime:
         is the function name. Raises ``LookupError`` when none declares it, so
         a tool can never be registered without its title and behaviour.
         """
-        from tollbooth.tool_identity import GROUP_IDENTITIES, STANDARD_IDENTITIES, TEAM_IDENTITIES
+        from tollbooth.tool_identity import STANDARD_IDENTITIES, TEAM_IDENTITIES
 
         for tool_id, name in self._tool_func_names.items():
             if name == func_name and tool_id in self._tool_registry:
                 return self._tool_registry[tool_id]
         extras = (
-            (*TEAM_IDENTITIES.values(), *GROUP_IDENTITIES.values())
+            TEAM_IDENTITIES.values()
             if self.group_policy is not None or self.team_policy is not None
             else ()
         )
@@ -4977,7 +4977,6 @@ def register_standard_tools(
         credentials,
         credits,
         grants,
-        groups,
         identities,
         nostr_profile,
         oauth,
@@ -5043,12 +5042,10 @@ def register_standard_tools(
     peer.register(mcp, rt, tool, service_name=service_name)
     grants.register(mcp, rt, tool, service_name=service_name)
     if rt.group_policy is not None or rt.team_policy is not None:
-        from tollbooth.tool_identity import GROUP_IDENTITIES, TEAM_IDENTITIES
+        from tollbooth.tool_identity import TEAM_IDENTITIES
         from tollbooth.tools import teams
         rt._tool_registry.update(TEAM_IDENTITIES)
-        rt._tool_registry.update(GROUP_IDENTITIES)
         teams.register(mcp, rt, tool, service_name=service_name)
-        groups.register(mcp, rt, tool, service_name=service_name)
     oracle.register(mcp, rt, tool, slug=slug)
     pricing.register(mcp, rt, tool, service_name=service_name)
     adoption.register(mcp, rt, tool)

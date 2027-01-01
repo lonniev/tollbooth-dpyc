@@ -396,7 +396,6 @@ async def get_team_tool(rt: Any, npub: str, team_ref: str) -> dict[str, Any]:
 async def invite_team_member_tool(
     rt: Any, npub: str, team_ref: str, member_npub: str, role: str, *,
     service_name: str, expires_in: str = "", custodian_npub: str = "",
-    receive_tool: str = "accept_team_invite",
 ) -> dict[str, Any]:
     inviter, err = await _prove(rt, npub)
     if err is not None:
@@ -467,21 +466,20 @@ async def invite_team_member_tool(
         reason=f"Team invite: {team['group_id']} as {role_clean}",
         verify_at=None,
         label="Team invite",
-        receive_tool=receive_tool,
+        receive_tool="accept_team_invite",
     )
     return sent
 
 
 async def accept_team_invite_tool(
-    rt: Any, npub: str, team_ref: str, nonce: str, *, request_tool: str = "invite_team_member",
-    leave_tool: str = "leave_team",
+    rt: Any, npub: str, team_ref: str, nonce: str,
 ) -> dict[str, Any]:
     from tollbooth.constants import ErrorCode as _EC
     if not nonce:
         return {
             "success": False,
             "error_code": _EC.NONCE_MISSING,
-            "error": f"nonce is required — pass the nonce {request_tool} returned.",
+            "error": "nonce is required — pass the nonce invite_team_member returned.",
         }
     caller, err = await _prove(rt, npub)
     if err is not None:
@@ -525,7 +523,7 @@ async def accept_team_invite_tool(
     reply = await collect_signed_approval(
         rt, courier._exchange, caller,
         f"{GROUP_INVITE_SERVICE}#{_invite_channel(team['group_id'], invitee)}",
-        nonce, holder=caller, request_tool=request_tool,
+        nonce, holder=caller, request_tool="invite_team_member",
     )
     if not isinstance(reply, ApprovalReply):
         return reply
@@ -559,7 +557,7 @@ async def accept_team_invite_tool(
         courier._exchange.send_dm(
             invitee if not custodian else custodian,
             f"{_short(invitee)} joined {team['name'] or team['group_id']} as {pending['role']}.\n"
-            f"Leave any time with {leave_tool}.",
+            "Leave any time with leave_team.",
         )
     except Exception:
         logger.debug("team-invite confirmation DM failed", exc_info=True)
@@ -715,7 +713,6 @@ async def _team_step_up(
 
 async def remove_team_member_tool(
     rt: Any, npub: str, team_ref: str, member_npub: str, step_up_nonce: str = "",
-    *, receive_tool: str = "remove_team_member",
 ) -> dict[str, Any]:
     actor, err = await _prove(rt, npub)
     if err is not None:
@@ -736,7 +733,7 @@ async def remove_team_member_tool(
     if _needs_step_up():
         pending = await _team_step_up(
             rt, actor, action=f"remove {_short(target)} from {team['group_id']}",
-            nonce=step_up_nonce, receive_tool=receive_tool,
+            nonce=step_up_nonce, receive_tool="remove_team_member",
         )
         if pending is not None:
             return pending
@@ -761,7 +758,6 @@ async def remove_team_member_tool(
 
 async def dissolve_team_tool(
     rt: Any, npub: str, team_ref: str, step_up_nonce: str = "",
-    *, receive_tool: str = "dissolve_team",
 ) -> dict[str, Any]:
     owner, err = await _prove(rt, npub)
     if err is not None:
@@ -775,7 +771,7 @@ async def dissolve_team_tool(
     if _needs_step_up():
         pending = await _team_step_up(
             rt, owner, action=f"dissolve team {team['group_id']}",
-            nonce=step_up_nonce, receive_tool=receive_tool,
+            nonce=step_up_nonce, receive_tool="dissolve_team",
         )
         if pending is not None:
             return pending

@@ -89,4 +89,7 @@ def test_identity_for_finds_paid_tools_by_uuid_and_others_by_capability():
 
 def test_shared_params_describe_themselves():
     (field,) = PatronNpub.__metadata__
-    assert field.description
+    assert "npub1" in field.description and "pays" in field.description
+    # It repeats on every paid tool, so the long form stays in the server instructions.
+    assert "server instructions" in field.description
+    assert len(field.description) <= 120
