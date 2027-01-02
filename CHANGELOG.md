@@ -5,6 +5,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Changes not yet released live in `changelog.d/`, one file per change — see the README there for why, and `scripts/changelog.py` for what folds them in at release time.
 
+## [0.155.0] — 2027-01-02
+
+### Added
+
+- Shared NeonVault domain-persistence helper at `tollbooth.neon_persistence` (`NeonPersistence` with `get_vault` / `qualify` / `execute` / `fetch` / `fetchrow` / `executemany`, plus the historical `_get_vault` / `_qualify` aliases). Operators (taxsort, optionality, excalibur) import it instead of duplicating the lazy-vault + bare-table-qualify boilerplate. First callers wait for the domain schema, so a query cannot reach a table that does not exist yet.
+
+### Changed
+
+- The shared `npub` parameter says in one line what it is and that it pays. How to
+  prove it is said once, in the server instructions. The long text repeated on
+  every paid tool. No tool, identity, price or argument changes.
+- The "Connecting" section of a holder-auth service's instructions follows the
+  operator's opening words, so a client that cuts long instructions keeps it.
+
+### Removed
+
+- The eleven `*_group_*` tools are gone. They were a second copy of the team tools,
+  kept for one release, and a service with a team policy listed both. Call the
+  team tool of the same name and pass the id as `team_ref`. Stored teams, members
+  and invites are unchanged.
+
 ## [0.154.0] — 2026-12-30
 
 ### Added
